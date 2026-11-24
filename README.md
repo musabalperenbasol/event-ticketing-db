@@ -1,25 +1,24 @@
 Scenario: S4 — Event Ticketing
 
-# Event Ticketing Database (PostgreSQL)
+# Ladin Tickets — Event Ticketing Database (PostgreSQL, schema `ticket`)
 
-Term project — Project 03, PostgreSQL Database Project. Individual work.
+Term project, Project 03 — PostgreSQL Database Project. Individual work.
 
-## Milestone 1 contents (tag `m1`)
+## Milestone 1 (tag `m1`)
 
 | Item | File |
 |------|------|
-| Requirements document | [docs/requirements.md](docs/requirements.md) |
-| ER diagram v1 | [docs/er-diagram-v1.md](docs/er-diagram-v1.md) |
-| Part B2 and B3 (normalization) | [docs/normalization.md](docs/normalization.md) |
+| Requirements document (actors, tasks, assumptions, BR1–BR12) | [docs/requirements.md](docs/requirements.md) |
+| ER diagram v1 | [docs/ER.pdf](docs/ER.pdf) (PNG: [docs/ER.png](docs/ER.png)), explained in [docs/er-notes.md](docs/er-notes.md) |
+| Part B2 and B3 (normalization) | [docs/normalization.md](docs/normalization.md), check script [docs/b2_lossless_check.sql](docs/b2_lossless_check.sql) |
 
-## Repository layout
+## Layout
 
 ```
 README.md
-docs/        requirements, ER diagram, normalization
-sql/         schema and data scripts (later milestones)
+docs/    requirements, ER diagram, normalization
+sql/     schema, functions, triggers, views, seed, queries (later milestones)
 ```
 
 ## Author
-
 Musab Alperen Başol
