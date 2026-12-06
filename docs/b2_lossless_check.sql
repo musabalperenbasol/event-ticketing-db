@@ -1,6 +1,10 @@
 -- Part B2 step 4: lossless-join check with EXCEPT ALL in both directions.
 -- Run in an empty scratch schema:  psql -d <db> -f docs/b2_lossless_check.sql
--- Expected: every check query returns 0 rows.
+-- Expected: every check query returns 0 rows and the script ends with
+-- "B2 lossless check PASSED" and exit code 0. If any difference is found,
+-- the final DO block raises an error and psql exits with a non-zero code (3).
+
+\set ON_ERROR_STOP on
 
 DROP SCHEMA IF EXISTS b2 CASCADE;
 CREATE SCHEMA b2;
@@ -52,3 +56,29 @@ SELECT * FROM rejoined EXCEPT ALL SELECT * FROM legacy_sales_1nf;
 
 -- Sanity: row counts must be equal
 SELECT (SELECT count(*) FROM legacy_sales_1nf) AS original_rows, (SELECT count(*) FROM rejoined) AS rejoined_rows;
+
+-- Verification step: turn the checks above into a pass/fail result.
+-- Any lost row, spurious row or count mismatch raises an error, so psql
+-- (with ON_ERROR_STOP) stops and exits with a non-zero code.
+DO $$
+DECLARE
+  lost      bigint;
+  spurious  bigint;
+  n_orig    bigint;
+  n_join    bigint;
+BEGIN
+  SELECT count(*) INTO lost
+  FROM (SELECT * FROM b2.legacy_sales_1nf EXCEPT ALL SELECT * FROM b2.rejoined) d;
+  SELECT count(*) INTO spurious
+  FROM (SELECT * FROM b2.rejoined EXCEPT ALL SELECT * FROM b2.legacy_sales_1nf) d;
+  SELECT count(*) INTO n_orig FROM b2.legacy_sales_1nf;
+  SELECT count(*) INTO n_join FROM b2.rejoined;
+
+  IF lost > 0 OR spurious > 0 OR n_orig <> n_join THEN
+    RAISE EXCEPTION 'B2 lossless check FAILED: % lost rows, % spurious rows, % original rows vs % rejoined rows',
+      lost, spurious, n_orig, n_join;
+  END IF;
+
+  RAISE NOTICE 'B2 lossless check PASSED: % rows, 0 lost, 0 spurious', n_orig;
+END
+$$;
