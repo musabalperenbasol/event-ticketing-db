@@ -92,6 +92,8 @@ A chain of lossless binary decompositions is lossless.
 **Lossless (EXCEPT ALL check on sample data).** [b2_lossless_check.sql](b2_lossless_check.sql) loads 6 sample rows (including a second order for a seat that is in an earlier order), builds the seven tables, joins them back and runs both directions:
 `legacy EXCEPT ALL rejoined` → 0 rows (nothing lost) and `rejoined EXCEPT ALL legacy` → 0 rows (nothing invented); row counts 6 and 6. I ran the script on PostgreSQL 16 and both queries return 0 rows.
 
+**Negative case (the check can fail).** `psql -v negative=1 -f docs/b2_lossless_check.sql` builds the same seven tables, then changes one field of one source row (order 1005, seat PAR-A01: `paid_price` 150.00 → 120.00) and runs the unchanged checks. Result ([b2_negative_case.txt](b2_negative_case.txt)): `ERROR: B2 lossless check FAILED: 1 lost rows, 1 spurious rows, 6 original rows vs 6 rejoined rows`, exit code 3. The DETAIL line gives the direction of each difference: **LOST** is the changed source row (paid_price 120.00), which the join no longer produces; **SPURIOUS** is the old row (paid_price 150.00), which the join still produces from `order_line`. The row counts stay equal (6 vs 6), so a count comparison alone would not have found the difference — the two EXCEPT ALL directions are needed.
+
 **Dependency-preserving.** Each of F1–F7 lies completely inside one final table (F1 → orders, F2 → customer, F3 → performance, F4 → event, F5 → hall, F6 → category, F7 → order_line), so each FD can be enforced by that table's primary key. All dependencies are preserved.
 
 ### 5. Extra question: why `category_code → list_price` no longer holds, and why `paid_price` is stored on every ticket

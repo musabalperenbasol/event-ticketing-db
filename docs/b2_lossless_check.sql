@@ -3,6 +3,15 @@
 -- Expected: every check query returns 0 rows and the script ends with
 -- "B2 lossless check PASSED" and exit code 0. If any difference is found,
 -- the final DO block raises an error and psql exits with a non-zero code (3).
+--
+-- Negative case (shows that the check really detects a difference):
+--   psql -d <db> -v negative=1 -f docs/b2_lossless_check.sql
+-- After the seven tables are built, one field of one source row is changed
+-- (paid_price of order 1005, seat PAR-A01: 150.00 -> 120.00). The standard
+-- checks then run unchanged and must report 1 lost row (the changed source
+-- row, not produced by the join) and 1 spurious row (the old row, still
+-- produced by the join), and psql must exit with code 3.
+-- Recorded output: docs/b2_negative_case.txt
 
 \set ON_ERROR_STOP on
 
@@ -36,6 +45,13 @@ CREATE TABLE category    AS SELECT DISTINCT category_code, list_price FROM legac
 CREATE TABLE orders      AS SELECT DISTINCT order_no, order_date, customer_email, performance_code FROM legacy_sales_1nf;
 CREATE TABLE order_line  AS SELECT order_no, seat_code, category_code, paid_price FROM legacy_sales_1nf;
 
+-- Negative case only: temporarily change one field of one source row.
+\if :{?negative}
+UPDATE legacy_sales_1nf SET paid_price = 120.00
+WHERE order_no = 1005 AND seat_code = 'PAR-A01';
+\echo 'NEGATIVE CASE: legacy_sales_1nf (1005, PAR-A01) paid_price changed 150.00 -> 120.00'
+\endif
+
 -- Natural join of all seven tables, in the legacy column order
 CREATE VIEW rejoined AS
 SELECT o.order_no, o.order_date, o.customer_email, c.customer_name, c.customer_city,
@@ -66,6 +82,7 @@ DECLARE
   spurious  bigint;
   n_orig    bigint;
   n_join    bigint;
+  diff      text;
 BEGIN
   SELECT count(*) INTO lost
   FROM (SELECT * FROM b2.legacy_sales_1nf EXCEPT ALL SELECT * FROM b2.rejoined) d;
@@ -75,8 +92,19 @@ BEGIN
   SELECT count(*) INTO n_join FROM b2.rejoined;
 
   IF lost > 0 OR spurious > 0 OR n_orig <> n_join THEN
+    -- List every differing row with its direction:
+    --   LOST     = in the original, missing from the join
+    --   SPURIOUS = produced by the join, not in the original
+    SELECT string_agg(dir || ' ' || r, E'\n' ORDER BY dir, r) INTO diff
+    FROM (SELECT 'LOST' AS dir, d::text AS r
+          FROM (SELECT * FROM b2.legacy_sales_1nf EXCEPT ALL SELECT * FROM b2.rejoined) d
+          UNION ALL
+          SELECT 'SPURIOUS', d::text
+          FROM (SELECT * FROM b2.rejoined EXCEPT ALL SELECT * FROM b2.legacy_sales_1nf) d) x;
+
     RAISE EXCEPTION 'B2 lossless check FAILED: % lost rows, % spurious rows, % original rows vs % rejoined rows',
-      lost, spurious, n_orig, n_join;
+      lost, spurious, n_orig, n_join
+      USING DETAIL = coalesce(diff, 'no differing rows, only the row counts differ');
   END IF;
 
   RAISE NOTICE 'B2 lossless check PASSED: % rows, 0 lost, 0 spurious', n_orig;

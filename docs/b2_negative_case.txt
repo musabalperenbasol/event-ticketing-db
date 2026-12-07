@@ -1,0 +1,25 @@
+$ psql -d b2scratch -v negative=1 -f docs/b2_lossless_check.sql
+UPDATE 1
+NEGATIVE CASE: legacy_sales_1nf (1005, PAR-A01) paid_price changed 150.00 -> 120.00
+CREATE VIEW
+ order_no | order_date |      customer_email       | customer_name | customer_city | performance_code |  performance_start  | event_code |    event_title    | organizer_name | hall_code | venue_city | seat_code | category_code | list_price | paid_price 
+----------+------------+---------------------------+---------------+---------------+------------------+---------------------+------------+-------------------+----------------+-----------+------------+-----------+---------------+------------+------------
+     1005 | 2026-03-08 | zeynep.arslan@example.com | Zeynep Arslan | Bursa         | P-0303           | 2026-05-15 21:00:00 | E-03       | Summer Film Night | Film Dağıtım   | H-BUR1    | Bursa      | PAR-A01   | CAT3          |     150.00 |     120.00
+(1 row)
+
+ order_no | order_date |      customer_email       | customer_name | customer_city | performance_code |  performance_start  | event_code |    event_title    | organizer_name | hall_code | venue_city | seat_code | category_code | list_price | paid_price 
+----------+------------+---------------------------+---------------+---------------+------------------+---------------------+------------+-------------------+----------------+-----------+------------+-----------+---------------+------------+------------
+     1005 | 2026-03-08 | zeynep.arslan@example.com | Zeynep Arslan | Bursa         | P-0303           | 2026-05-15 21:00:00 | E-03       | Summer Film Night | Film Dağıtım   | H-BUR1    | Bursa      | PAR-A01   | CAT3          |     150.00 |     150.00
+(1 row)
+
+ original_rows | rejoined_rows 
+---------------+---------------
+             6 |             6
+(1 row)
+
+psql:docs/b2_lossless_check.sql:112: ERROR:  B2 lossless check FAILED: 1 lost rows, 1 spurious rows, 6 original rows vs 6 rejoined rows
+DETAIL:  LOST (1005,2026-03-08,zeynep.arslan@example.com,"Zeynep Arslan",Bursa,P-0303,"2026-05-15 21:00:00",E-03,"Summer Film Night","Film Dağıtım",H-BUR1,Bursa,PAR-A01,CAT3,150.00,120.00)
+SPURIOUS (1005,2026-03-08,zeynep.arslan@example.com,"Zeynep Arslan",Bursa,P-0303,"2026-05-15 21:00:00",E-03,"Summer Film Night","Film Dağıtım",H-BUR1,Bursa,PAR-A01,CAT3,150.00,150.00)
+CONTEXT:  PL/pgSQL function inline_code_block line 27 at RAISE
+$ echo $?
+3
