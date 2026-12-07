@@ -12,6 +12,14 @@ Term project, Project 03 — PostgreSQL Database Project. Individual work.
 | ER diagram v1 | [docs/ER.pdf](docs/ER.pdf) (PNG: [docs/ER.png](docs/ER.png)), explained in [docs/er-notes.md](docs/er-notes.md) |
 | Part B2 and B3 (normalization) | [docs/normalization.md](docs/normalization.md), check script [docs/b2_lossless_check.sql](docs/b2_lossless_check.sql) |
 
+## Milestone 2 (in progress)
+
+| Item | File |
+|------|------|
+| Schema with all keys and constraints | [sql/01_schema.sql](sql/01_schema.sql) |
+| B1 ER→relational mapping, B4 FDs and BCNF | [docs/mapping.md](docs/mapping.md) |
+| B2 negative case (lecturer issue #2) | [docs/b2_negative_case.txt](docs/b2_negative_case.txt) |
+
 ## Build
 
 Requirements: PostgreSQL 16 or 17 with `psql` on the PATH.
@@ -41,7 +49,7 @@ so the build can be repeated on the same database.
 ```
 README.md
 build.sh
-docs/    requirements, ER diagram, normalization
+docs/    requirements, ER diagram, normalization, mapping, plan
 sql/     reset, schema, functions, triggers, views, security, seed, indexes, queries
 ```
 

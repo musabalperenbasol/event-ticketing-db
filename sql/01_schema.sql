@@ -4,11 +4,14 @@
 --
 -- Referential actions (BR10):
 --   * ON DELETE RESTRICT  on master data (venue, hall, section, seat, organizer,
---     event, ticket category, staff, customer, promo code): anything referenced
---     by performances or bookings cannot be deleted.
+--     event, ticket category, staff, customer, promo code) and on bookings,
+--     payments and booking lines: anything referenced by performances,
+--     bookings, payments, refunds or check-ins cannot be deleted.
 --   * ON DELETE CASCADE   only where the child is part of its parent and has no
 --     meaning alone (event subtype rows; a performance's price list, seat
---     statuses and seat history; a booking's lines).
+--     statuses, seat history and usher assignments; a booking's lines).
+--     A performance can only be deleted while it has no bookings, because
+--     booking.performance_id is RESTRICT.
 --   * ON DELETE SET NULL  for optional links whose loss does not break history
 --     (staff.supervisor_id).
 --   * ON UPDATE NO ACTION (default) everywhere: keys are surrogate identity
@@ -79,7 +82,8 @@ CREATE TABLE section (
   name           text    NOT NULL,                                                   -- Stalls, Balcony, ...
   category_code  text    NOT NULL REFERENCES ticket_category ON DELETE RESTRICT,
   UNIQUE (hall_id, section_code),
-  UNIQUE (hall_id, name)
+  UNIQUE (hall_id, name),
+  UNIQUE (section_id, hall_id)              -- target of usher_assignment's (section, hall) FK
 );
 
 -- Weak entity: a seat is identified inside its section by row and number.
@@ -166,7 +170,8 @@ CREATE TABLE performance (
   ends_at           timestamptz NOT NULL,
   seats_remaining   integer NOT NULL DEFAULT 0 CHECK (seats_remaining >= 0),
   CHECK (ends_at > starts_at),
-  UNIQUE (hall_id, starts_at)               -- a hall cannot start two performances at once
+  UNIQUE (hall_id, starts_at),              -- a hall cannot start two performances at once
+  UNIQUE (performance_id, hall_id)          -- target of usher_assignment's (performance, hall) FK
 );
 
 -- M:N between performance and ticket category with attribute price.
@@ -195,6 +200,214 @@ CREATE TABLE staff (
   venue_id       integer REFERENCES venue ON DELETE RESTRICT,           -- NULL = head office
   supervisor_id  integer REFERENCES staff ON DELETE SET NULL,           -- NULL = top of the hierarchy
   hired_on       date    NOT NULL,
-  CHECK (supervisor_id <> staff_id)
+  CHECK (supervisor_id <> staff_id),
+  UNIQUE (staff_id, job)                    -- target of usher_assignment's (staff, job) FK
 );
 CREATE UNIQUE INDEX staff_email_uk ON staff (lower(email));
+
+-- ---------------------------------------------------------------------------
+-- Customers and bookings
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE customer (
+  customer_id    integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  first_name     text    NOT NULL,
+  last_name      text    NOT NULL,
+  email          email_address NOT NULL,
+  phone          text    CHECK (phone ~ '^\+90[0-9]{10}$'),              -- optional, +905321234567
+  city           text    NOT NULL,
+  birth_date     date    CHECK (birth_date > DATE '1900-01-01'),
+  registered_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX customer_email_uk ON customer (lower(email));
+CREATE UNIQUE INDEX customer_phone_uk ON customer (phone);              -- NULLs are allowed many times
+
+-- One booking = one customer, one performance (assumption 2).
+-- clerk_id is empty for online bookings and filled for box-office sales.
+-- total_amount is a stored balance kept up to date only by trigger 3 (BR9).
+-- The time columns must match the status (BR3), so a row can never say
+-- e.g. CONFIRMED without a confirmation time.
+CREATE TABLE booking (
+  booking_id       integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  booking_code     text    NOT NULL UNIQUE CHECK (booking_code ~ '^B-[0-9]{6}$'),
+  customer_id      integer NOT NULL REFERENCES customer    ON DELETE RESTRICT,
+  performance_id   integer NOT NULL REFERENCES performance ON DELETE RESTRICT,
+  channel          text    NOT NULL CHECK (channel IN ('ONLINE', 'BOX_OFFICE')),
+  clerk_id         integer REFERENCES staff ON DELETE RESTRICT,
+  status           booking_status NOT NULL DEFAULT 'HELD',
+  hold_started_at  timestamptz NOT NULL DEFAULT now(),
+  confirmed_at     timestamptz,
+  closed_at        timestamptz,                                 -- time of EXPIRED or CANCELLED
+  total_amount     amount  NOT NULL DEFAULT 0,
+  UNIQUE (booking_id, performance_id),                          -- target of the seat FKs below
+  CONSTRAINT booking_clerk_ck   CHECK ((channel = 'BOX_OFFICE') = (clerk_id IS NOT NULL)),
+  CONSTRAINT booking_times_ck   CHECK (confirmed_at >= hold_started_at AND closed_at >= hold_started_at),
+  CONSTRAINT booking_status_ck  CHECK (CASE status
+           WHEN 'HELD'       THEN confirmed_at IS NULL     AND closed_at IS NULL
+           WHEN 'CONFIRMED'  THEN confirmed_at IS NOT NULL AND closed_at IS NULL
+           WHEN 'CHECKED_IN' THEN confirmed_at IS NOT NULL AND closed_at IS NULL
+           WHEN 'EXPIRED'    THEN confirmed_at IS NULL     AND closed_at IS NOT NULL
+           WHEN 'CANCELLED'  THEN closed_at IS NOT NULL
+         END)
+);
+
+-- Weak entity: a line is identified by its booking and a line number.
+-- One line = one seat = one ticket. unit_price is copied from the price list
+-- when the line is inserted (trigger 3) and never recomputed (BR4). The ticket
+-- category is not stored: it follows from the seat (seat -> section -> category),
+-- and storing it here would break BCNF (see docs/mapping.md, B4).
+CREATE TABLE booking_line (
+  booking_id     integer  NOT NULL REFERENCES booking ON DELETE CASCADE,
+  line_no        smallint NOT NULL CHECK (line_no BETWEEN 1 AND 50),
+  seat_id        integer  NOT NULL REFERENCES seat (seat_id) ON DELETE RESTRICT,
+  unit_price     positive_amount NOT NULL,
+  PRIMARY KEY (booking_id, line_no),
+  UNIQUE (booking_id, seat_id)                                  -- a seat once per booking
+);
+
+-- ---------------------------------------------------------------------------
+-- Seat status per performance and its history (BR1, BR6)
+-- ---------------------------------------------------------------------------
+
+-- Current status of every seat of the hall for one performance: exactly one
+-- row per (performance, seat), so a seat has exactly one current status (BR1).
+-- A HELD or SOLD seat names the booking that holds it; the composite FK makes
+-- sure that booking is for the same performance. Rows are changed only by
+-- trigger 1 when a history row is inserted (BR6).
+CREATE TABLE performance_seat (
+  performance_id      integer     NOT NULL REFERENCES performance ON DELETE CASCADE,
+  seat_id             integer     NOT NULL REFERENCES seat (seat_id) ON DELETE RESTRICT,
+  status              seat_status NOT NULL DEFAULT 'AVAILABLE',
+  held_by_booking_id  integer,
+  status_since        timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (performance_id, seat_id),
+  FOREIGN KEY (held_by_booking_id, performance_id)
+    REFERENCES booking (booking_id, performance_id) ON DELETE RESTRICT,
+  CONSTRAINT performance_seat_holder_ck CHECK ((status IN ('HELD', 'SOLD')) = (held_by_booking_id IS NOT NULL))
+);
+
+-- Insert-only log of every status change (UPDATE/DELETE revoked in 05_security).
+-- old_status is NULL only for the first row of a seat (its creation).
+-- Deleting a performance (only possible without bookings) deletes its seat
+-- statuses and, through them, this history (BR10).
+CREATE TABLE seat_status_history (
+  history_id      bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  performance_id  integer     NOT NULL,
+  seat_id         integer     NOT NULL,
+  old_status      seat_status,
+  new_status      seat_status NOT NULL,
+  booking_id      integer,                                      -- booking that caused the change
+  changed_at      timestamptz NOT NULL DEFAULT now(),
+  changed_by      text        NOT NULL DEFAULT current_user,
+  reason          text,
+  FOREIGN KEY (performance_id, seat_id)
+    REFERENCES performance_seat ON DELETE CASCADE,
+  FOREIGN KEY (booking_id, performance_id)
+    REFERENCES booking (booking_id, performance_id) ON DELETE RESTRICT,
+  CONSTRAINT history_change_ck CHECK (old_status IS DISTINCT FROM new_status),
+  CONSTRAINT history_holder_ck CHECK (new_status NOT IN ('HELD', 'SOLD') OR booking_id IS NOT NULL)
+);
+
+-- ---------------------------------------------------------------------------
+-- Promo codes (BR5)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE promo_code (
+  promo_code_id    integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  code             text    NOT NULL UNIQUE CHECK (code ~ '^[A-Z0-9]{4,20}$'),
+  description      text    NOT NULL,
+  discount_pct     numeric(5,2) NOT NULL CHECK (discount_pct > 0 AND discount_pct <= 100),
+  valid_from       timestamptz NOT NULL,
+  valid_to         timestamptz NOT NULL,
+  max_redemptions  integer NOT NULL CHECK (max_redemptions > 0),
+  created_by       integer REFERENCES staff ON DELETE RESTRICT,
+  CONSTRAINT promo_code_period_ck CHECK (valid_from < valid_to)
+);
+
+-- A booking uses at most one code: booking_id is the primary key (BR5).
+-- discount_pct is copied at redemption time, like the line prices (BR4),
+-- so a later change of the code does not change existing bookings.
+CREATE TABLE promo_redemption (
+  booking_id     integer NOT NULL PRIMARY KEY REFERENCES booking ON DELETE RESTRICT,
+  promo_code_id  integer NOT NULL REFERENCES promo_code ON DELETE RESTRICT,
+  discount_pct   numeric(5,2) NOT NULL CHECK (discount_pct > 0 AND discount_pct <= 100),
+  redeemed_at    timestamptz NOT NULL DEFAULT now()
+);
+
+-- ---------------------------------------------------------------------------
+-- Payments and refunds (BR8, BR9)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE payment (
+  payment_id  integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  booking_id  integer NOT NULL REFERENCES booking ON DELETE RESTRICT,
+  amount      positive_amount NOT NULL,
+  method      text    NOT NULL CHECK (method IN ('CARD', 'CASH', 'GIFT_VOUCHER')),
+  reference   text,                                             -- card authorisation / voucher no
+  paid_at     timestamptz NOT NULL DEFAULT now(),
+  clerk_id    integer REFERENCES staff ON DELETE RESTRICT,      -- empty for online payments
+  CHECK (method <> 'CASH' OR clerk_id IS NOT NULL),             -- cash only at the box office
+  CHECK (method = 'CASH' OR reference IS NOT NULL)
+);
+
+-- A booking can be refunded in several parts; the total refunded is checked
+-- against the total paid of the booking when a refund is inserted (BR8).
+CREATE TABLE refund (
+  refund_id    integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  booking_id   integer NOT NULL REFERENCES booking ON DELETE RESTRICT,
+  amount       positive_amount NOT NULL,
+  reason       text    NOT NULL,
+  refunded_at  timestamptz NOT NULL DEFAULT now(),
+  staff_id     integer REFERENCES staff ON DELETE RESTRICT
+);
+
+-- ---------------------------------------------------------------------------
+-- Check-in and ushers
+-- ---------------------------------------------------------------------------
+
+-- At most one check-in per ticket: the key is the booking line (BR3).
+CREATE TABLE check_in (
+  booking_id      integer  NOT NULL,
+  line_no         smallint NOT NULL,
+  door_staff_id   integer  NOT NULL REFERENCES staff ON DELETE RESTRICT,
+  gate            text     NOT NULL CHECK (gate ~ '^G[0-9]{1,2}$'),   -- G1, G2, ...
+  checked_in_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (booking_id, line_no),
+  FOREIGN KEY (booking_id, line_no) REFERENCES booking_line ON DELETE RESTRICT
+);
+
+-- M:N staff x performance with attribute section (see B3 in normalization.md).
+-- Keys: an usher works at most once per performance (PK), and a section has
+-- at most one usher per performance (UNIQUE). hall_id and job are fixed helper
+-- columns so that plain foreign keys can check that the section is in the
+-- performance's hall and that the staff member is an usher.
+CREATE TABLE usher_assignment (
+  performance_id  integer NOT NULL,
+  staff_id        integer NOT NULL,
+  section_id      integer NOT NULL,
+  hall_id         integer NOT NULL,
+  job             text    NOT NULL DEFAULT 'USHER' CHECK (job = 'USHER'),
+  PRIMARY KEY (performance_id, staff_id),
+  UNIQUE (performance_id, section_id),
+  FOREIGN KEY (performance_id, hall_id) REFERENCES performance (performance_id, hall_id) ON DELETE CASCADE,
+  FOREIGN KEY (section_id, hall_id)     REFERENCES section (section_id, hall_id)         ON DELETE RESTRICT,
+  FOREIGN KEY (staff_id, job)           REFERENCES staff (staff_id, job)                 ON DELETE RESTRICT
+);
+
+-- ---------------------------------------------------------------------------
+-- Audit log (BR11)
+-- ---------------------------------------------------------------------------
+
+-- Written only by trigger 4 (price-list prices, organizer contract terms).
+CREATE TABLE audit_log (
+  audit_id    bigint  GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  table_name  text    NOT NULL,
+  operation   text    NOT NULL CHECK (operation IN ('INSERT', 'UPDATE', 'DELETE')),
+  row_key     jsonb   NOT NULL,                                 -- e.g. {"organizer_id": 3}
+  old_data    jsonb,
+  new_data    jsonb,
+  changed_by  text    NOT NULL DEFAULT current_user,
+  changed_at  timestamptz NOT NULL DEFAULT now(),
+  CHECK ((operation = 'INSERT') = (old_data IS NULL)),
+  CHECK ((operation = 'DELETE') = (new_data IS NULL))
+);
