@@ -1,9 +1,11 @@
 -- 03_triggers.sql
 -- Triggers that keep the stored state consistent:
 --   trigger 1  seat_status_history -> performance_seat + performance.seats_remaining (BR1, BR6)
---   guards     the derived columns (current seat status, seats_remaining)
---              can only be changed by these triggers
--- (Triggers 2 and 3 for bookings and trigger 4 for the audit log follow later.)
+--   trigger 2  booking status transitions, confirmation checks, seat release (BR2, BR3)
+--   trigger 3  booking_line price from the price list + booking total (BR4, BR9)
+--   guards     the derived columns (current seat status, seats_remaining,
+--              total_amount) can only be changed by these triggers
+-- (Trigger 4, the audit trigger for BR11, follows later.)
 --
 -- The seed (06_seed.sql) runs after this file, so all sample data goes
 -- through these rules.
@@ -38,6 +40,11 @@ CREATE TRIGGER performance_seat_guard
 CREATE TRIGGER performance_seats_remaining_guard
   BEFORE UPDATE OF seats_remaining ON performance
   FOR EACH ROW EXECUTE FUNCTION trg_derived_guard('seats_remaining', 'maintained from seat_status_history');
+
+-- total_amount: only trigger 3 writes it.
+CREATE TRIGGER booking_total_guard
+  BEFORE UPDATE OF total_amount ON booking
+  FOR EACH ROW EXECUTE FUNCTION trg_derived_guard('total_amount', 'maintained from booking lines and promo code');
 
 -- A new performance starts with no seats; its seat map is opened by inserting
 -- one creation row per seat into seat_status_history. Its hall cannot change
@@ -203,3 +210,245 @@ $$;
 CREATE TRIGGER seat_status_change
   BEFORE INSERT ON seat_status_history
   FOR EACH ROW EXECUTE FUNCTION trg_seat_status_change();
+
+-- ---------------------------------------------------------------------------
+-- Trigger 2: booking status (BR2, BR3)
+--
+-- BEFORE INSERT: a new booking starts HELD with total 0.
+-- BEFORE UPDATE OF status: only these moves are allowed
+--     HELD -> CONFIRMED -> CHECKED_IN
+--     HELD -> EXPIRED            (only after the 10-minute hold has run out)
+--     HELD | CONFIRMED -> CANCELLED
+--   and a confirmation (BR2) needs at least one line, must happen within
+--   10 minutes of hold_started_at, and every line's seat must be HELD by this
+--   booking right now.
+-- AFTER UPDATE OF status: the seats follow the booking
+--     CONFIRMED          -> every line's seat HELD -> SOLD
+--     EXPIRED/CANCELLED  -> every seat held or sold for it -> AVAILABLE
+--   as history rows dated confirmed_at / closed_at, so trigger 1 applies them.
+-- The time columns themselves are checked by booking_status_ck.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION trg_booking_status_check()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  n_lines    integer;
+  bad_seat   integer;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'HELD' THEN
+      RAISE EXCEPTION 'booking % must start as HELD, not %', NEW.booking_code, NEW.status
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.total_amount := 0;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.status = OLD.status THEN
+    RETURN NEW;
+  END IF;
+
+  IF NOT ((OLD.status, NEW.status) IN (('HELD', 'CONFIRMED'), ('HELD', 'EXPIRED'), ('HELD', 'CANCELLED'),
+                                         ('CONFIRMED', 'CHECKED_IN'), ('CONFIRMED', 'CANCELLED'))) THEN
+    RAISE EXCEPTION 'booking % cannot move from % to %', OLD.booking_code, OLD.status, NEW.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF NEW.status = 'CONFIRMED' THEN
+    SELECT count(*) INTO n_lines FROM booking_line WHERE booking_id = NEW.booking_id;
+    IF n_lines = 0 THEN
+      RAISE EXCEPTION 'booking % has no lines and cannot be confirmed', NEW.booking_code
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.confirmed_at > NEW.hold_started_at + interval '10 minutes' THEN
+      RAISE EXCEPTION 'booking %: hold started at % has expired; confirmation at % is too late',
+        NEW.booking_code, NEW.hold_started_at, NEW.confirmed_at
+        USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT bl.seat_id INTO bad_seat
+    FROM booking_line bl
+    LEFT JOIN performance_seat ps
+           ON ps.performance_id = NEW.performance_id AND ps.seat_id = bl.seat_id
+    WHERE bl.booking_id = NEW.booking_id
+      AND (ps.status IS DISTINCT FROM 'HELD' OR ps.held_by_booking_id IS DISTINCT FROM NEW.booking_id)
+    LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'booking %: seat % is not HELD by this booking and cannot be confirmed',
+        NEW.booking_code, bad_seat
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  IF NEW.status = 'EXPIRED' AND NEW.closed_at < NEW.hold_started_at + interval '10 minutes' THEN
+    RAISE EXCEPTION 'booking %: hold started at % has not run out yet at %',
+      NEW.booking_code, NEW.hold_started_at, NEW.closed_at
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER booking_status_check
+  BEFORE INSERT OR UPDATE OF status ON booking
+  FOR EACH ROW EXECUTE FUNCTION trg_booking_status_check();
+
+CREATE FUNCTION trg_booking_status_seats()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW.status = 'CONFIRMED' THEN
+    INSERT INTO seat_status_history (performance_id, seat_id, old_status, new_status, booking_id, changed_at, reason)
+    SELECT NEW.performance_id, bl.seat_id, 'HELD', 'SOLD', NEW.booking_id, NEW.confirmed_at, 'booking confirmed'
+    FROM booking_line bl
+    WHERE bl.booking_id = NEW.booking_id
+    ORDER BY bl.seat_id;                      -- fixed lock order
+  ELSIF NEW.status IN ('EXPIRED', 'CANCELLED') THEN
+    INSERT INTO seat_status_history (performance_id, seat_id, old_status, new_status, booking_id, changed_at, reason)
+    SELECT ps.performance_id, ps.seat_id, ps.status, 'AVAILABLE', NEW.booking_id, NEW.closed_at,
+           'booking ' || lower(NEW.status::text)
+    FROM performance_seat ps
+    WHERE ps.held_by_booking_id = NEW.booking_id
+    ORDER BY ps.seat_id;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER booking_status_seats
+  AFTER UPDATE OF status ON booking
+  FOR EACH ROW
+  WHEN (NEW.status IS DISTINCT FROM OLD.status)
+  EXECUTE FUNCTION trg_booking_status_seats();
+
+-- ---------------------------------------------------------------------------
+-- Trigger 3: booking line price and booking total (BR4, BR9)
+--
+-- BEFORE INSERT: lines are added only while the booking is HELD; the seat must
+--   be in the hall of the booking's performance; unit_price is always taken
+--   from the price list of that performance for the seat's category (a value
+--   given by the caller is ignored); line_no is numbered if left empty.
+-- BEFORE UPDATE: booking and line number never change and unit_price stays
+--   the price paid at booking time (BR4); a new seat must again be in the
+--   hall of the booking's performance.
+-- AFTER INSERT/UPDATE/DELETE on booking_line and promo_redemption: the stored
+--   booking.total_amount is recomputed with booking_total().
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION trg_booking_line_price()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  b        booking%ROWTYPE;
+  v_hall   integer;
+  v_cat    text;
+  v_price  numeric(12,2);
+BEGIN
+  SELECT * INTO b FROM booking WHERE booking_id = NEW.booking_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking % does not exist', NEW.booking_id
+      USING ERRCODE = 'foreign_key_violation';
+  END IF;
+
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.booking_id <> OLD.booking_id OR NEW.line_no <> OLD.line_no THEN
+      RAISE EXCEPTION 'line % of booking %: booking and line number cannot change',
+        OLD.line_no, b.booking_code
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.unit_price := OLD.unit_price;          -- BR4: price stays as booked
+  ELSIF b.status <> 'HELD' THEN
+    RAISE EXCEPTION 'booking % is %; lines can only be added while it is HELD',
+      b.booking_code, b.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  SELECT sc.hall_id, sc.category_code INTO v_hall, v_cat
+  FROM seat s JOIN section sc ON sc.section_id = s.section_id
+  WHERE s.seat_id = NEW.seat_id;
+
+  IF v_hall IS DISTINCT FROM (SELECT hall_id FROM performance WHERE performance_id = b.performance_id) THEN
+    RAISE EXCEPTION 'booking %: seat % is not in the hall of its performance', b.booking_code, NEW.seat_id
+      USING ERRCODE = 'foreign_key_violation';
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    SELECT price INTO v_price
+    FROM price_list
+    WHERE performance_id = b.performance_id AND category_code = v_cat;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'booking %: performance % has no price for category %',
+        b.booking_code, b.performance_id, v_cat
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.unit_price := v_price;
+
+    IF NEW.line_no IS NULL THEN
+      SELECT coalesce(max(line_no), 0) + 1 INTO NEW.line_no
+      FROM booking_line WHERE booking_id = NEW.booking_id;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER booking_line_price
+  BEFORE INSERT OR UPDATE ON booking_line
+  FOR EACH ROW EXECUTE FUNCTION trg_booking_line_price();
+
+-- Recomputes the stored total of every booking touched by the statement.
+-- Statement-level with transition tables, so inserting 5 lines updates the
+-- booking once, not 5 times.
+CREATE FUNCTION trg_booking_total_refresh()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF TG_OP IN ('INSERT', 'UPDATE') THEN
+    UPDATE booking b
+    SET total_amount = booking_total(b.booking_id)
+    WHERE b.booking_id IN (SELECT booking_id FROM new_rows)
+      AND b.total_amount IS DISTINCT FROM booking_total(b.booking_id);
+  END IF;
+  IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    UPDATE booking b
+    SET total_amount = booking_total(b.booking_id)
+    WHERE b.booking_id IN (SELECT booking_id FROM old_rows)
+      AND b.total_amount IS DISTINCT FROM booking_total(b.booking_id);
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER booking_line_total_ins
+  AFTER INSERT ON booking_line
+  REFERENCING NEW TABLE AS new_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION trg_booking_total_refresh();
+
+CREATE TRIGGER booking_line_total_upd
+  AFTER UPDATE ON booking_line
+  REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION trg_booking_total_refresh();
+
+CREATE TRIGGER booking_line_total_del
+  AFTER DELETE ON booking_line
+  REFERENCING OLD TABLE AS old_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION trg_booking_total_refresh();
+
+CREATE TRIGGER promo_redemption_total_ins
+  AFTER INSERT ON promo_redemption
+  REFERENCING NEW TABLE AS new_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION trg_booking_total_refresh();
+
+CREATE TRIGGER promo_redemption_total_upd
+  AFTER UPDATE ON promo_redemption
+  REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION trg_booking_total_refresh();
+
+CREATE TRIGGER promo_redemption_total_del
+  AFTER DELETE ON promo_redemption
+  REFERENCING OLD TABLE AS old_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION trg_booking_total_refresh();
