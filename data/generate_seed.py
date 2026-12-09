@@ -431,7 +431,7 @@ CATEGORY_WISH = {"VIP": 10, "CAT1": 40, "CAT2": 30, "CAT3": 20}
 
 # Step order for steps at the same moment: a seat released at 12:00 can be
 # held by another booking at 12:00.
-STEP_ORDER = {"EXPIRE": 1, "CANCEL": 1, "HOLD": 2, "PAY": 3, "CONFIRM": 4, "REFUND": 5}
+STEP_ORDER = {"EXPIRE": 1, "CANCEL": 1, "HOLD": 2, "PAY": 3, "CONFIRM": 4, "REFUND": 5, "CHECK_IN": 6}
 
 
 def seconds(a, b):
@@ -559,7 +559,7 @@ def build_bookings(performances, events, halls, sections, customers, staff):
             if n == 0:
                 continue
             chosen = pick_seats(free, n)
-            b = {"pcode": pcode, "starts": starts, "hold": t, "channel": channel,
+            b = {"pcode": pcode, "hall": hall, "starts": starts, "hold": t, "channel": channel,
                  "clerk": clerk_of[venue] if channel == "BOX_OFFICE" else None,
                  "email": people.pick(city_of[venue], t), "seats": chosen}
 
@@ -696,6 +696,55 @@ def add_refunds(bookings):
         b["refund_rate"] = rate
 
 
+# ---------------------------------------------------------------------------
+# Check-in and ushers
+# ---------------------------------------------------------------------------
+
+def add_check_ins(bookings, halls, staff):
+    """For performances before the snapshot most confirmed bookings come to
+    the door (some are no-shows and stay CONFIRMED). A group arrives together;
+    now and then one ticket of a group is not used. Most arrive in the hour
+    before the start, some come late."""
+    venue_of = {h[0]: h[1] for h in halls}
+    door_of = {s[6]: s[0] for s in staff if s[5] == "DOOR_STAFF"}
+    for b in bookings:
+        b["check_ins"] = []
+        if b["status"] != "CONFIRMED" or b["starts"] >= SNAPSHOT or trx.random() < 0.06:
+            continue
+        if trx.random() < 0.08:
+            arrive = b["starts"] + timedelta(minutes=trx.randint(1, 25), seconds=trx.randint(0, 59))
+        else:
+            arrive = b["starts"] - timedelta(minutes=trx.randint(5, 60), seconds=trx.randint(0, 59))
+        arrive = max(arrive, b["confirmed"] + timedelta(minutes=1))
+        gate = f"G{trx.randint(1, 4)}"
+        door = door_of[venue_of[b["hall"]]]
+        lines = list(range(1, len(b["seats"]) + 1))
+        if len(lines) > 1 and trx.random() < 0.1:
+            lines.remove(trx.choice(lines))
+        for k, line in enumerate(lines):
+            b["check_ins"].append((line, door, gate, arrive + timedelta(seconds=4 * k)))
+        b["status"] = "CHECKED_IN"
+
+
+def build_ushers(performances, halls, sections, staff):
+    """Every usher of the venue works at each of its performances, each in a
+    different section of the hall."""
+    venue_of = {h[0]: h[1] for h in halls}
+    sections_of = {}
+    for hall, scode, *_ in sections:
+        sections_of.setdefault(hall, []).append(scode)
+    ushers = {}
+    for st in staff:
+        if st[5] == "USHER":
+            ushers.setdefault(st[6], []).append(st[0])
+    rows = []
+    for pcode, _ecode, hall, _starts, _ends in performances:
+        team = ushers[venue_of[hall]]
+        for staff_no, scode in zip(team, trx.sample(sections_of[hall], len(team))):
+            rows.append((pcode, staff_no, scode))
+    return rows
+
+
 def booking_steps(bookings):
     steps = []
     for b in bookings:
@@ -708,6 +757,8 @@ def booking_steps(bookings):
             steps.append((b["closed"], {"EXPIRED": "EXPIRE", "CANCELLED": "CANCEL"}[b["status"]], b["code"], None))
         for part, _share, _reason, at, _staff in b["refunds"]:
             steps.append((at, "REFUND", b["code"], part))
+        if b["check_ins"]:
+            steps.append((b["check_ins"][0][3], "CHECK_IN", b["code"], None))
     steps.sort(key=lambda s: (s[0], STEP_ORDER[s[1]], s[2], s[3] or 0))
     return [(t, i, action, code, part) for i, (t, action, code, part) in enumerate(steps, start=1)]
 
@@ -808,6 +859,20 @@ BEGIN
         CROSS JOIN LATERAL (SELECT sum(amount) AS amount FROM payment p WHERE p.booking_id = b.booking_id) paid
         LEFT JOIN staff st ON st.staff_no = sr.staff_no
         WHERE sr.booking_code = s.booking_code AND sr.part_no = s.part_no;
+
+      WHEN 'CHECK_IN' THEN
+        -- one row per ticket used; the first check-in moves the booking to
+        -- CHECKED_IN (BR3)
+        INSERT INTO check_in (booking_id, line_no, door_staff_id, gate, checked_in_at)
+        SELECT b.booking_id, sc.line_no, st.staff_id, sc.gate, sc.at
+        FROM seed_check_in sc
+        JOIN booking b ON b.booking_code = sc.booking_code
+        JOIN staff st ON st.staff_no = sc.door_staff_no
+        WHERE sc.booking_code = s.booking_code
+        ORDER BY sc.line_no;
+
+        UPDATE booking SET status = 'CHECKED_IN'
+        WHERE booking_code = s.booking_code;
     END CASE;
   END LOOP;
 END;
@@ -837,6 +902,8 @@ def booking_sql(bookings, steps):
     w("CREATE TEMP TABLE seed_refund (booking_code text, part_no smallint, share numeric, refund_rate numeric,\n"
       "                               reason text, staff_no text,\n"
       "                               PRIMARY KEY (booking_code, part_no)) ON COMMIT DROP;\n")
+    w("CREATE TEMP TABLE seed_check_in (booking_code text, line_no smallint, door_staff_no text, gate text,\n"
+      "                                 at timestamptz, PRIMARY KEY (booking_code, line_no)) ON COMMIT DROP;\n")
     w("CREATE TEMP TABLE seed_step (at timestamptz, step_no integer PRIMARY KEY, action text, booking_code text,\n"
       "                             part_no smallint) ON COMMIT DROP;\n\n")
     w(insert("seed_booking", ["booking_code", "customer_email", "performance_code", "channel", "clerk_no", "promo_code"],
@@ -849,6 +916,9 @@ def booking_sql(bookings, steps):
     w(insert("seed_refund", ["booking_code", "part_no", "share", "refund_rate", "reason", "staff_no"],
              [(b["code"], part, share, b["refund_rate"], reason, staff)
               for b in bookings for part, share, reason, _at, staff in b["refunds"]]) + "\n")
+    w(insert("seed_check_in", ["booking_code", "line_no", "door_staff_no", "gate", "at"],
+             [(b["code"], line, door, gate, at)
+              for b in bookings for line, door, gate, at in b["check_ins"]]) + "\n")
     w(insert("seed_step", ["at", "step_no", "action", "booking_code", "part_no"],
              [(t, i, a, c, part) for t, i, a, c, part in steps]) + "\n")
     w(BOOKING_SQL + "\n")
@@ -870,7 +940,9 @@ def main():
     promo_uses = add_promos(bookings)
     add_payments(bookings)
     add_refunds(bookings)
+    add_check_ins(bookings, halls, staff)
     steps = booking_steps(bookings)
+    ushers = build_ushers(performances, halls, sections, staff)
 
     out = []
     w = out.append
@@ -983,6 +1055,16 @@ def main():
 
     w(booking_sql(bookings, steps))
 
+    w("-- Usher assignments: every usher of the venue, one section each\n")
+    w("INSERT INTO usher_assignment (performance_id, staff_id, section_id, hall_id)\n"
+      "SELECT p.performance_id, s.staff_id, sc.section_id, p.hall_id\n"
+      "FROM (VALUES\n" + values(ushers) +
+      "\n) AS x (performance_code, staff_no, section_code)\n"
+      "JOIN performance p USING (performance_code)\n"
+      "JOIN staff s USING (staff_no)\n"
+      "JOIN section sc ON sc.hall_id = p.hall_id AND sc.section_code = x.section_code\n"
+      "ORDER BY p.performance_id, s.staff_id;\n\n")
+
     w("COMMIT;\n\n")
     w("ANALYZE;\n")
 
@@ -996,6 +1078,7 @@ def main():
     print(f"  {sum(len(b['payments']) for b in bookings)} payments, {sum(len(b['refunds']) for b in bookings)} refunds, "
           f"{sum(promo_uses.values())} redemptions: "
           + ", ".join(f"{c[0]} {promo_uses[c[0]]}/{c[5]}" for c in PROMO_CODES))
+    print(f"  {sum(len(b['check_ins']) for b in bookings)} check-ins, {len(ushers)} usher assignments")
 
 
 if __name__ == "__main__":
