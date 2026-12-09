@@ -6,7 +6,9 @@
 #
 # The database is created if it does not exist. Connection settings come from
 # the usual libpq variables (PGHOST, PGPORT, PGUSER, PGPASSWORD).
-# Performance data (perf/generate_perf_data.sql) is NOT part of the build.
+# The last step (sql/08_checks.sql) checks the stored data and fails the build
+# if any rule is broken. Performance data (perf/generate_perf_data.sql) is NOT
+# part of the build.
 
 set -euo pipefail
 
@@ -24,6 +26,7 @@ FILES=(
   sql/05_security.sql
   sql/06_seed.sql
   sql/07_indexes.sql
+  sql/08_checks.sql
 )
 
 SECONDS=0
