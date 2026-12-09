@@ -405,6 +405,294 @@ def build_staff():
 
 
 # ---------------------------------------------------------------------------
+# Bookings (transactional data)
+#
+# The bookings are simulated performance by performance, in the order of their
+# hold times, so that a seat is only taken while it is free: a seat becomes
+# free again when the booking holding it expires or is cancelled. Every change
+# becomes a "step" (HOLD, CONFIRM, EXPIRE, CANCEL, ...) with a time; the SQL
+# replays all steps in time order through the triggers, so the seat history
+# of every seat is written in the right order.
+#
+# A separate random generator is used, so the reference data above stays the
+# same whatever is changed here.
+# ---------------------------------------------------------------------------
+
+trx = random.Random(SEED + 1)
+
+# The data is a picture of the system at this moment: nothing happens later,
+# performances after it are still on sale.
+SNAPSHOT = datetime(2026, 12, 10, 12, 0)
+FOREVER = datetime(9999, 1, 1)
+
+HOLD_MINUTES = 10
+BOOKING_SIZE = [(1, 20), (2, 40), (3, 14), (4, 16), (5, 5), (6, 5)]
+CATEGORY_WISH = {"VIP": 10, "CAT1": 40, "CAT2": 30, "CAT3": 20}
+
+# Step order for steps at the same moment: a seat released at 12:00 can be
+# held by another booking at 12:00.
+STEP_ORDER = {"EXPIRE": 1, "CANCEL": 1, "HOLD": 2, "CONFIRM": 3}
+
+
+def seconds(a, b):
+    return int((b - a).total_seconds())
+
+
+def at_least(t, lower):
+    return t if t >= lower else lower
+
+
+def seat_layout(sections):
+    """hall_code -> list of seats (section_code, category, row_label, seat_number)."""
+    layout = {}
+    for hall, scode, _name, cat, n_rows, per_row in sections:
+        for r in range(1, n_rows + 1):
+            for n in range(1, per_row + 1):
+                layout.setdefault(hall, []).append((scode, cat, chr(64 + r), n))
+    return layout
+
+
+def blocked_seats(layout, hall):
+    """The mixing-desk seats blocked for concerts (same rule as in the seed SQL)."""
+    par = [s for s in layout[hall] if s[0] == "PAR"]
+    last_row = max(s[2] for s in par)
+    return {s for s in par if s[2] == last_row and 9 <= s[3] <= 12}
+
+
+def pick_seats(free, n):
+    """n seats from the free ones: next to each other in one row if possible."""
+    wish = trx.choices(list(CATEGORY_WISH), weights=list(CATEGORY_WISH.values()))[0]
+    by_row = {}
+    for s in free:
+        if s[1] == wish:
+            by_row.setdefault((s[0], s[2]), []).append(s)
+    rows = list(by_row.values())
+    trx.shuffle(rows)
+    for row in rows:
+        row.sort(key=lambda s: s[3])
+        for i in range(len(row) - n + 1):
+            run = row[i:i + n]
+            if run[-1][3] - run[0][3] == n - 1:
+                return run
+    for row in rows:
+        if len(row) >= n:
+            return row[:n]
+    return sorted(free, key=lambda s: (s[1], s[0], s[2], s[3]))[:n]
+
+
+class Customers:
+    """Customer choice: some customers book much more often than others, and
+    most bookings come from customers living in the venue's city."""
+
+    def __init__(self, rows):
+        self.rows = [(r[2], r[4], r[6], trx.paretovariate(1.6)) for r in rows]   # email, city, registered, weight
+
+    def pick(self, city, when):
+        ok = [r for r in self.rows if r[2] < when]
+        local = [r for r in ok if r[1] == city]
+        pool = local if local and trx.random() < 0.7 else ok
+        return trx.choices(pool, weights=[r[3] for r in pool])[0][0]
+
+
+def hold_time(starts, channel):
+    """When a booking for a performance starting at `starts` is made.
+    Most bookings come in the last weeks; sales opened 90 days before."""
+    days = 88 * trx.random() ** 1.7
+    t = starts - timedelta(days=days)
+    if channel == "BOX_OFFICE":                        # box office: open 10:00-20:00
+        t = t.replace(hour=trx.randint(10, 19), minute=trx.randint(0, 59))
+    t = t.replace(second=trx.randint(0, 59), microsecond=0)
+    if t > starts - timedelta(minutes=40):
+        t = starts - timedelta(minutes=trx.randint(40, 120), seconds=trx.randint(0, 59))
+    return at_least(t, starts - timedelta(days=88))
+
+
+def build_bookings(performances, events, halls, sections, customers, staff):
+    kind_of = {e[0]: e[3] for e in events}
+    month_weight = MONTH_WEIGHT
+    venue_of = {h[0]: h[1] for h in halls}
+    city_of = {v[0]: v[2] for v in VENUES}
+    clerk_of = {s[6]: s[0] for s in staff if s[5] == "BOX_OFFICE_CLERK"}
+    layout = seat_layout(sections)
+    people = Customers(customers)
+
+    past = [p for p in performances if p[3] < SNAPSHOT]
+    # Sold-out performances: three in small halls and one concert in a big hall.
+    small_past = [p[0] for p in past if p[2].endswith("H2")]
+    big_concerts = [p[0] for p in past if kind_of[p[1]] == "CONCERT"]
+    sold_out = set(trx.sample(small_past, 3)) | {trx.choice(big_concerts)}
+
+    bookings = []        # dicts, numbered later in hold-time order
+    for pcode, ecode, hall, starts, _ends in performances:
+        kind = kind_of[ecode]
+        seats = list(layout[hall])
+        if kind == "CONCERT":
+            blocked = blocked_seats(layout, hall)
+            seats = [s for s in seats if s not in blocked]
+        free_from = {s: starts - timedelta(days=90) for s in seats}
+        venue = venue_of[hall]
+
+        if pcode in sold_out:
+            target = int(len(seats) * trx.uniform(0.93, 0.97))
+        else:
+            target = int(len(seats) * trx.uniform(0.03, 0.12) * month_weight[starts.month] / 10)
+
+        # Generous number of tries; bookings that fail or come after the
+        # snapshot are dropped, the loop stops at the target.
+        tries = []
+        for _ in range(target):
+            channel = "BOX_OFFICE" if trx.random() < 0.25 else "ONLINE"
+            tries.append((hold_time(starts, channel), channel))
+        tries.sort()
+        if starts > SNAPSHOT and trx.random() < 0.5:   # a few holds running right now
+            tries.append((SNAPSHOT - timedelta(minutes=trx.randint(1, 8), seconds=trx.randint(0, 59)), "ONLINE"))
+
+        sold = 0
+        for t, channel in tries:
+            if t > SNAPSHOT or (sold >= target and t < SNAPSHOT - timedelta(minutes=20)):
+                continue
+            free = [s for s, f in free_from.items() if f <= t]
+            n = min(trx.choices(*zip(*BOOKING_SIZE))[0], len(free), max(target - sold, 1))
+            if n == 0:
+                continue
+            chosen = pick_seats(free, n)
+            b = {"pcode": pcode, "starts": starts, "hold": t, "channel": channel,
+                 "clerk": clerk_of[venue] if channel == "BOX_OFFICE" else None,
+                 "email": people.pick(city_of[venue], t), "seats": chosen}
+
+            r = trx.random()
+            if t > SNAPSHOT - timedelta(minutes=20):
+                b["status"] = "HELD"
+                until = FOREVER
+            elif r < 0.06:
+                b["status"] = "EXPIRED"
+                b["closed"] = t + timedelta(minutes=HOLD_MINUTES, seconds=trx.randint(0, 300))
+                until = b["closed"]
+            elif r < 0.10:
+                b["status"] = "CANCELLED"
+                b["closed"] = t + timedelta(seconds=trx.randint(60, 540))
+                until = b["closed"]
+            else:
+                b["status"] = "CONFIRMED"
+                b["confirmed"] = t + timedelta(seconds=trx.randint(90, 540))
+                until = FOREVER
+                # A few confirmed bookings are cancelled later (and refunded).
+                latest = min(starts - timedelta(hours=2), SNAPSHOT)
+                earliest = b["confirmed"] + timedelta(hours=1)
+                if pcode not in sold_out and r > 0.93 and latest > earliest:
+                    b["status"] = "CANCELLED"
+                    b["closed"] = earliest + timedelta(seconds=trx.randint(0, seconds(earliest, latest)))
+                    until = b["closed"]
+                else:
+                    sold += n
+            for s in chosen:
+                free_from[s] = until
+            bookings.append(b)
+
+    bookings.sort(key=lambda b: (b["hold"], b["pcode"]))
+    for i, b in enumerate(bookings, start=1):
+        b["code"] = f"B-{i:06d}"
+    return bookings, sold_out
+
+
+def booking_steps(bookings):
+    steps = []
+    for b in bookings:
+        steps.append((b["hold"], "HOLD", b["code"]))
+        if "confirmed" in b:
+            steps.append((b["confirmed"], "CONFIRM", b["code"]))
+        if b["status"] in ("EXPIRED", "CANCELLED"):
+            steps.append((b["closed"], {"EXPIRED": "EXPIRE", "CANCELLED": "CANCEL"}[b["status"]], b["code"]))
+    steps.sort(key=lambda s: (s[0], STEP_ORDER[s[1]], s[2]))
+    return [(t, i, action, code) for i, (t, action, code) in enumerate(steps, start=1)]
+
+
+BOOKING_SQL = """\
+-- Replay of all booking steps in time order. Every step goes through the
+-- triggers: holding a seat is a history row (trigger 1), the line price comes
+-- from the price list (trigger 3), confirming / expiring / cancelling is a
+-- status update (trigger 2), which sells or releases the seats.
+UPDATE seed_line sl
+SET seat_id = s.seat_id
+FROM seed_booking sb
+JOIN performance p ON p.performance_code = sb.performance_code
+JOIN section sc ON sc.hall_id = p.hall_id
+JOIN seat s ON s.section_id = sc.section_id
+WHERE sb.booking_code = sl.booking_code
+  AND sc.section_code = sl.section_code
+  AND s.row_label = sl.row_label
+  AND s.seat_number = sl.seat_number;
+
+DO $$
+DECLARE
+  s     record;
+  b_id  integer;
+  p_id  integer;
+BEGIN
+  FOR s IN SELECT * FROM seed_step ORDER BY at, step_no LOOP
+    CASE s.action
+      WHEN 'HOLD' THEN
+        INSERT INTO booking (booking_code, customer_id, performance_id, channel, clerk_id, hold_started_at)
+        SELECT sb.booking_code, c.customer_id, p.performance_id, sb.channel, st.staff_id, s.at
+        FROM seed_booking sb
+        JOIN customer c ON lower(c.email) = lower(sb.customer_email)
+        JOIN performance p ON p.performance_code = sb.performance_code
+        LEFT JOIN staff st ON st.staff_no = sb.clerk_no
+        WHERE sb.booking_code = s.booking_code
+        RETURNING booking_id, performance_id INTO STRICT b_id, p_id;
+
+        INSERT INTO seat_status_history (performance_id, seat_id, new_status, booking_id, changed_at, changed_by, reason)
+        SELECT p_id, sl.seat_id, 'HELD', b_id, s.at, 'seed', 'seat held'
+        FROM seed_line sl
+        WHERE sl.booking_code = s.booking_code
+        ORDER BY sl.seat_id;
+
+        INSERT INTO booking_line (booking_id, line_no, seat_id)
+        SELECT b_id, sl.line_no, sl.seat_id
+        FROM seed_line sl
+        WHERE sl.booking_code = s.booking_code
+        ORDER BY sl.line_no;
+
+      WHEN 'CONFIRM' THEN
+        UPDATE booking SET status = 'CONFIRMED', confirmed_at = s.at
+        WHERE booking_code = s.booking_code;
+
+      WHEN 'EXPIRE' THEN
+        UPDATE booking SET status = 'EXPIRED', closed_at = s.at
+        WHERE booking_code = s.booking_code;
+
+      WHEN 'CANCEL' THEN
+        UPDATE booking SET status = 'CANCELLED', closed_at = s.at
+        WHERE booking_code = s.booking_code;
+    END CASE;
+  END LOOP;
+END;
+$$;
+"""
+
+
+def booking_sql(bookings, steps):
+    out = []
+    w = out.append
+    w("-- Bookings, simulated by data/generate_seed.py up to %s.\n" % SNAPSHOT.strftime("%Y-%m-%d %H:%M"))
+    w("CREATE TEMP TABLE seed_booking (booking_code text PRIMARY KEY, customer_email text, performance_code text,\n"
+      "                                channel text, clerk_no text) ON COMMIT DROP;\n")
+    w("CREATE TEMP TABLE seed_line (booking_code text, line_no smallint, section_code text, row_label text,\n"
+      "                             seat_number smallint, seat_id integer,\n"
+      "                             PRIMARY KEY (booking_code, line_no)) ON COMMIT DROP;\n")
+    w("CREATE TEMP TABLE seed_step (at timestamptz, step_no integer PRIMARY KEY, action text, booking_code text)\n"
+      "  ON COMMIT DROP;\n\n")
+    w(insert("seed_booking", ["booking_code", "customer_email", "performance_code", "channel", "clerk_no"],
+             [(b["code"], b["email"], b["pcode"], b["channel"], b["clerk"]) for b in bookings]) + "\n")
+    w(insert("seed_line", ["booking_code", "line_no", "section_code", "row_label", "seat_number"],
+             [(b["code"], i, s[0], s[2], s[3]) for b in bookings for i, s in enumerate(b["seats"], start=1)]) + "\n")
+    w(insert("seed_step", ["at", "step_no", "action", "booking_code"],
+             [(t, i, a, c) for t, i, a, c in steps]) + "\n")
+    w(BOOKING_SQL + "\n")
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------
 # SQL output
 # ---------------------------------------------------------------------------
 
@@ -415,6 +703,8 @@ def main():
     performances, prices = build_performances(events, halls)
     customers = build_customers()
     staff = build_staff()
+    bookings, sold_out = build_bookings(performances, events, halls, sections, customers, staff)
+    steps = booking_steps(bookings)
 
     out = []
     w = out.append
@@ -525,6 +815,8 @@ def main():
       "JOIN staff b ON b.staff_no = x.supervisor_no\n"
       "WHERE s.staff_no = x.staff_no;\n\n")
 
+    w(booking_sql(bookings, steps))
+
     w("COMMIT;\n\n")
     w("ANALYZE;\n")
 
@@ -533,6 +825,8 @@ def main():
     print(f"wrote {OUT.relative_to(OUT.parent.parent)}: {len(halls)} halls, {n_seats} seats, "
           f"{len(events)} events, {len(performances)} performances, {len(customers)} customers, "
           f"{len(staff)} staff")
+    print(f"  {len(bookings)} bookings, {sum(len(b['seats']) for b in bookings)} lines, "
+          f"{len(steps)} steps, sold out: {', '.join(sorted(sold_out))}")
 
 
 if __name__ == "__main__":
