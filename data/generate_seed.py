@@ -431,7 +431,7 @@ CATEGORY_WISH = {"VIP": 10, "CAT1": 40, "CAT2": 30, "CAT3": 20}
 
 # Step order for steps at the same moment: a seat released at 12:00 can be
 # held by another booking at 12:00.
-STEP_ORDER = {"EXPIRE": 1, "CANCEL": 1, "HOLD": 2, "CONFIRM": 3}
+STEP_ORDER = {"EXPIRE": 1, "CANCEL": 1, "HOLD": 2, "PAY": 3, "CONFIRM": 4, "REFUND": 5}
 
 
 def seconds(a, b):
@@ -535,24 +535,27 @@ def build_bookings(performances, events, halls, sections, customers, staff):
         if pcode in sold_out:
             target = int(len(seats) * trx.uniform(0.93, 0.97))
         else:
-            target = int(len(seats) * trx.uniform(0.03, 0.12) * month_weight[starts.month] / 10)
+            target = int(len(seats) * trx.uniform(0.03, 0.12) * (month_weight[starts.month] / 10) ** 1.8)
 
-        # Generous number of tries; bookings that fail or come after the
-        # snapshot are dropped, the loop stops at the target.
-        tries = []
-        for _ in range(target):
+        # Enough tries to reach the target, as about one booking in eight
+        # expires or is cancelled. Tries after the snapshot are dropped (the
+        # performance is still on sale); a sold-out hall stops the loop.
+        tries, planned = [], 0
+        while planned < target / 0.88:
             channel = "BOX_OFFICE" if trx.random() < 0.25 else "ONLINE"
-            tries.append((hold_time(starts, channel), channel))
+            size = trx.choices(*zip(*BOOKING_SIZE))[0]
+            tries.append((hold_time(starts, channel), channel, size))
+            planned += size
         tries.sort()
         if starts > SNAPSHOT and trx.random() < 0.5:   # a few holds running right now
-            tries.append((SNAPSHOT - timedelta(minutes=trx.randint(1, 8), seconds=trx.randint(0, 59)), "ONLINE"))
+            tries.append((SNAPSHOT - timedelta(minutes=trx.randint(1, 8), seconds=trx.randint(0, 59)), "ONLINE", 2))
 
         sold = 0
-        for t, channel in tries:
+        for t, channel, size in tries:
             if t > SNAPSHOT or (sold >= target and t < SNAPSHOT - timedelta(minutes=20)):
                 continue
             free = [s for s, f in free_from.items() if f <= t]
-            n = min(trx.choices(*zip(*BOOKING_SIZE))[0], len(free), max(target - sold, 1))
+            n = min(size, len(free), max(target - sold, 1))
             if n == 0:
                 continue
             chosen = pick_seats(free, n)
@@ -595,16 +598,118 @@ def build_bookings(performances, events, halls, sections, customers, staff):
     return bookings, sold_out
 
 
+# ---------------------------------------------------------------------------
+# Promo codes, payments, refunds
+# ---------------------------------------------------------------------------
+
+# code, description, discount %, valid from, valid to (exclusive), max redemptions, created by
+PROMO_CODES = [
+    ("ACILIS25", "Opening of online sales", 25, datetime(2025, 10, 1), datetime(2026, 1, 1), 40, "S-004"),
+    ("KIS26", "Winter discount", 10, datetime(2026, 1, 1), datetime(2026, 3, 1), 60, "S-004"),
+    ("SEVGILI26", "Valentine's week, two tickets", 15, datetime(2026, 2, 7), datetime(2026, 2, 16), 12, "S-005"),
+    ("BAHAR26", "Spring season", 15, datetime(2026, 3, 1), datetime(2026, 6, 1), 90, "S-004"),
+    ("CAZ20", "Jazz and blues nights", 20, datetime(2026, 3, 1), datetime(2026, 5, 1), 15, "S-005"),
+    ("YAZ26", "Summer evenings", 12, datetime(2026, 6, 1), datetime(2026, 9, 1), 40, "S-005"),
+    ("ERKEN15", "Early booking for the autumn season", 15, datetime(2026, 9, 1), datetime(2026, 12, 1), 60, "S-004"),
+    ("EKIM25", "October weekend campaign", 25, datetime(2026, 10, 1), datetime(2026, 11, 1), 20, "S-005"),
+    ("YILBASI26", "New Year's season", 20, datetime(2026, 12, 1), datetime(2027, 1, 1), 25, "S-004"),
+    ("OGRENCI26", "Students, whole year", 20, datetime(2026, 1, 1), datetime(2027, 1, 1), 150, "S-005"),
+    ("SADAKAT5", "Loyal customers", 5, datetime(2025, 10, 1), datetime(2027, 1, 1), 300, "S-004"),
+    ("GALA50", "New Year's Eve gala", 50, datetime(2026, 12, 31), datetime(2027, 1, 1), 10, "S-004"),
+]
+
+REDEEM_AFTER = timedelta(seconds=30)        # the code is typed in 30 s after the hold starts
+
+
+def add_promos(bookings):
+    """About one booking in seven uses a promo code valid at that moment,
+    never more often than the code allows (counted over all redemptions,
+    also those of bookings that later expired or were cancelled, BR5).
+    Short campaigns are advertised more, so codes with few redemptions are
+    picked more often and some of them are used up."""
+    used = {c[0]: 0 for c in PROMO_CODES}
+    for b in bookings:                      # in hold-time order
+        b["promo"] = None
+        at = b["hold"] + REDEEM_AFTER
+        if at > SNAPSHOT or trx.random() > 0.15:
+            continue
+        ok = [c for c in PROMO_CODES if c[3] <= at < c[4] and used[c[0]] < c[5]]
+        if ok:
+            code = trx.choices(ok, weights=[40 / c[5] for c in ok])[0][0]
+            used[code] += 1
+            b["promo"] = code
+    return used
+
+
+def trx_weighted(pairs):
+    items, weights = zip(*pairs)
+    return trx.choices(items, weights=weights, k=1)[0]
+
+
+def card_reference():
+    return f"AUTH{trx.randint(100000, 999999)}"
+
+
+def add_payments(bookings):
+    """Every booking that was confirmed is paid in full just before the
+    confirmation, in one part or (sometimes) two. share = part of the total;
+    the last part (share None) pays what is left."""
+    for b in bookings:
+        b["payments"] = []
+        if "confirmed" not in b:
+            continue
+        last = b["confirmed"] - timedelta(seconds=trx.randint(5, 50))
+        if b["channel"] == "ONLINE":
+            plan = trx_weighted([((("CARD", None),), 88), ((("GIFT_VOUCHER", None),), 4),
+                             ((("GIFT_VOUCHER", 0.3), ("CARD", None)), 8)])
+        else:
+            plan = trx_weighted([((("CASH", None),), 45), ((("CARD", None),), 45),
+                             ((("CASH", 0.4), ("CARD", None)), 10)])
+        for part, (method, share) in enumerate(plan, start=1):
+            ref = {"CARD": card_reference(), "GIFT_VOUCHER": f"GV-{trx.randint(10000000, 99999999)}",
+                   "CASH": None}[method]
+            at = last - timedelta(seconds=20 * (len(plan) - part))
+            b["payments"].append((part, share, method, ref, at, b["clerk"]))
+
+
+def add_refunds(bookings):
+    """Confirmed bookings cancelled later are refunded: in full if cancelled at
+    least a week before the performance, else 90 % (10 % cancellation fee).
+    One refund in five is paid in two parts. Refunds happen after the
+    cancellation and not after the snapshot."""
+    for b in bookings:
+        b["refunds"] = []
+        if not (b["status"] == "CANCELLED" and "confirmed" in b):
+            continue
+        rate = 1.0 if b["starts"] - b["closed"] >= timedelta(days=7) else 0.9
+        reason = trx.choice(["customer cancelled", "date conflict", "illness", "travel plans changed"])
+        if rate < 1:
+            reason += " (10 % cancellation fee)"
+        staff = b["clerk"] or trx.choice(["S-002", "S-003"])
+        first = min(b["closed"] + timedelta(minutes=trx.randint(30, 3 * 24 * 60)), SNAPSHOT)
+        if trx.random() < 0.2:
+            second = min(first + timedelta(days=trx.randint(1, 5)), SNAPSHOT)
+            b["refunds"] = [(1, round(rate / 2, 2), reason, first, staff),
+                            (2, None, reason + ", second part", second, staff)]
+        else:
+            b["refunds"] = [(1, None, reason, first, staff)]
+        b["refund_rate"] = rate
+
+
 def booking_steps(bookings):
     steps = []
     for b in bookings:
-        steps.append((b["hold"], "HOLD", b["code"]))
+        steps.append((b["hold"], "HOLD", b["code"], None))
+        for part, *_rest, at, _clerk in b["payments"]:
+            steps.append((at, "PAY", b["code"], part))
         if "confirmed" in b:
-            steps.append((b["confirmed"], "CONFIRM", b["code"]))
+            steps.append((b["confirmed"], "CONFIRM", b["code"], None))
         if b["status"] in ("EXPIRED", "CANCELLED"):
-            steps.append((b["closed"], {"EXPIRED": "EXPIRE", "CANCELLED": "CANCEL"}[b["status"]], b["code"]))
-    steps.sort(key=lambda s: (s[0], STEP_ORDER[s[1]], s[2]))
-    return [(t, i, action, code) for i, (t, action, code) in enumerate(steps, start=1)]
+            steps.append((b["closed"], {"EXPIRED": "EXPIRE", "CANCELLED": "CANCEL"}[b["status"]], b["code"], None))
+        for part, _share, _reason, at, _staff in b["refunds"]:
+            steps.append((at, "REFUND", b["code"], part))
+    steps.sort(key=lambda s: (s[0], STEP_ORDER[s[1]], s[2], s[3] or 0))
+    return [(t, i, action, code, part) for i, (t, action, code, part) in enumerate(steps, start=1)]
 
 
 BOOKING_SQL = """\
@@ -653,6 +758,28 @@ BEGIN
         WHERE sl.booking_code = s.booking_code
         ORDER BY sl.line_no;
 
+        -- discount_pct is copied from the code at redemption time (BR4, BR5)
+        INSERT INTO promo_redemption (booking_id, promo_code_id, discount_pct, redeemed_at)
+        SELECT b_id, pc.promo_code_id, pc.discount_pct, s.at + interval '30 seconds'
+        FROM seed_booking sb
+        JOIN promo_code pc ON pc.code = sb.promo_code
+        WHERE sb.booking_code = s.booking_code;
+
+      WHEN 'PAY' THEN
+        -- a part with a share pays that share of the stored total (BR9);
+        -- the last part pays what is still open
+        INSERT INTO payment (booking_id, amount, method, reference, paid_at, clerk_id)
+        SELECT b.booking_id,
+               CASE WHEN sp.share IS NULL
+                    THEN b.total_amount - coalesce((SELECT sum(amount) FROM payment x WHERE x.booking_id = b.booking_id), 0)
+                    ELSE round(b.total_amount * sp.share, 2)
+               END,
+               sp.method, sp.reference, s.at, st.staff_id
+        FROM seed_payment sp
+        JOIN booking b ON b.booking_code = sp.booking_code
+        LEFT JOIN staff st ON st.staff_no = sp.clerk_no
+        WHERE sp.booking_code = s.booking_code AND sp.part_no = s.part_no;
+
       WHEN 'CONFIRM' THEN
         UPDATE booking SET status = 'CONFIRMED', confirmed_at = s.at
         WHERE booking_code = s.booking_code;
@@ -664,6 +791,23 @@ BEGIN
       WHEN 'CANCEL' THEN
         UPDATE booking SET status = 'CANCELLED', closed_at = s.at
         WHERE booking_code = s.booking_code;
+
+      WHEN 'REFUND' THEN
+        -- share = part of the amount paid; the last part refunds the rest of
+        -- refund_rate * paid (BR8: never more than was paid)
+        INSERT INTO refund (booking_id, amount, reason, refunded_at, staff_id)
+        SELECT b.booking_id,
+               CASE WHEN sr.share IS NULL
+                    THEN round(paid.amount * sr.refund_rate, 2)
+                         - coalesce((SELECT sum(amount) FROM refund x WHERE x.booking_id = b.booking_id), 0)
+                    ELSE round(paid.amount * sr.share, 2)
+               END,
+               sr.reason, s.at, st.staff_id
+        FROM seed_refund sr
+        JOIN booking b ON b.booking_code = sr.booking_code
+        CROSS JOIN LATERAL (SELECT sum(amount) AS amount FROM payment p WHERE p.booking_id = b.booking_id) paid
+        LEFT JOIN staff st ON st.staff_no = sr.staff_no
+        WHERE sr.booking_code = s.booking_code AND sr.part_no = s.part_no;
     END CASE;
   END LOOP;
 END;
@@ -675,19 +819,38 @@ def booking_sql(bookings, steps):
     out = []
     w = out.append
     w("-- Bookings, simulated by data/generate_seed.py up to %s.\n" % SNAPSHOT.strftime("%Y-%m-%d %H:%M"))
+    w("-- Promo codes (BR5)\n")
+    w("INSERT INTO promo_code (code, description, discount_pct, valid_from, valid_to, max_redemptions, created_by)\n"
+      "SELECT x.code, x.description, x.discount_pct, x.valid_from::timestamptz, x.valid_to::timestamptz,\n"
+      "       x.max_redemptions, s.staff_id\n"
+      "FROM (VALUES\n" + values(PROMO_CODES) +
+      "\n) AS x (code, description, discount_pct, valid_from, valid_to, max_redemptions, staff_no)\n"
+      "JOIN staff s USING (staff_no)\nORDER BY x.valid_from, x.code;\n\n")
     w("CREATE TEMP TABLE seed_booking (booking_code text PRIMARY KEY, customer_email text, performance_code text,\n"
-      "                                channel text, clerk_no text) ON COMMIT DROP;\n")
+      "                                channel text, clerk_no text, promo_code text) ON COMMIT DROP;\n")
     w("CREATE TEMP TABLE seed_line (booking_code text, line_no smallint, section_code text, row_label text,\n"
       "                             seat_number smallint, seat_id integer,\n"
       "                             PRIMARY KEY (booking_code, line_no)) ON COMMIT DROP;\n")
-    w("CREATE TEMP TABLE seed_step (at timestamptz, step_no integer PRIMARY KEY, action text, booking_code text)\n"
-      "  ON COMMIT DROP;\n\n")
-    w(insert("seed_booking", ["booking_code", "customer_email", "performance_code", "channel", "clerk_no"],
-             [(b["code"], b["email"], b["pcode"], b["channel"], b["clerk"]) for b in bookings]) + "\n")
+    w("CREATE TEMP TABLE seed_payment (booking_code text, part_no smallint, share numeric, method text,\n"
+      "                                reference text, clerk_no text,\n"
+      "                                PRIMARY KEY (booking_code, part_no)) ON COMMIT DROP;\n")
+    w("CREATE TEMP TABLE seed_refund (booking_code text, part_no smallint, share numeric, refund_rate numeric,\n"
+      "                               reason text, staff_no text,\n"
+      "                               PRIMARY KEY (booking_code, part_no)) ON COMMIT DROP;\n")
+    w("CREATE TEMP TABLE seed_step (at timestamptz, step_no integer PRIMARY KEY, action text, booking_code text,\n"
+      "                             part_no smallint) ON COMMIT DROP;\n\n")
+    w(insert("seed_booking", ["booking_code", "customer_email", "performance_code", "channel", "clerk_no", "promo_code"],
+             [(b["code"], b["email"], b["pcode"], b["channel"], b["clerk"], b["promo"]) for b in bookings]) + "\n")
     w(insert("seed_line", ["booking_code", "line_no", "section_code", "row_label", "seat_number"],
              [(b["code"], i, s[0], s[2], s[3]) for b in bookings for i, s in enumerate(b["seats"], start=1)]) + "\n")
-    w(insert("seed_step", ["at", "step_no", "action", "booking_code"],
-             [(t, i, a, c) for t, i, a, c in steps]) + "\n")
+    w(insert("seed_payment", ["booking_code", "part_no", "share", "method", "reference", "clerk_no"],
+             [(b["code"], part, share, method, ref, clerk)
+              for b in bookings for part, share, method, ref, _at, clerk in b["payments"]]) + "\n")
+    w(insert("seed_refund", ["booking_code", "part_no", "share", "refund_rate", "reason", "staff_no"],
+             [(b["code"], part, share, b["refund_rate"], reason, staff)
+              for b in bookings for part, share, reason, _at, staff in b["refunds"]]) + "\n")
+    w(insert("seed_step", ["at", "step_no", "action", "booking_code", "part_no"],
+             [(t, i, a, c, part) for t, i, a, c, part in steps]) + "\n")
     w(BOOKING_SQL + "\n")
     return "".join(out)
 
@@ -704,6 +867,9 @@ def main():
     customers = build_customers()
     staff = build_staff()
     bookings, sold_out = build_bookings(performances, events, halls, sections, customers, staff)
+    promo_uses = add_promos(bookings)
+    add_payments(bookings)
+    add_refunds(bookings)
     steps = booking_steps(bookings)
 
     out = []
@@ -827,6 +993,9 @@ def main():
           f"{len(staff)} staff")
     print(f"  {len(bookings)} bookings, {sum(len(b['seats']) for b in bookings)} lines, "
           f"{len(steps)} steps, sold out: {', '.join(sorted(sold_out))}")
+    print(f"  {sum(len(b['payments']) for b in bookings)} payments, {sum(len(b['refunds']) for b in bookings)} refunds, "
+          f"{sum(promo_uses.values())} redemptions: "
+          + ", ".join(f"{c[0]} {promo_uses[c[0]]}/{c[5]}" for c in PROMO_CODES))
 
 
 if __name__ == "__main__":
