@@ -12,6 +12,13 @@ Reference data written here:
   screenings), 120 performances in 2026 with full price lists and opened seat
   maps, a few blocked seats, 300 customers, 35 staff.
 
+Transactional data, simulated up to SNAPSHOT (10 Dec 2026 12:00):
+  ~1,400 bookings with ~3,500 lines in every status (busiest performance
+  months: spring and December, four performances over 90 % sold), 12 promo
+  codes with ~200 redemptions, ~1,300 payments, ~85 refunds, ~2,500
+  check-ins, 190 usher assignments. Every step goes through the triggers
+  (see BOOKING_SQL); sql/08_checks.sql checks the result.
+
 Identity columns are never given: rows refer to each other through their
 natural keys (venue_code, hall_code, event_code, ...), so the file does not
 depend on the generated id values. Seat maps and blocked seats are inserted as
