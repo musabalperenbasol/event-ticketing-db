@@ -540,8 +540,10 @@ def build_bookings(performances, events, halls, sections, customers, staff):
         # Enough tries to reach the target, as about one booking in eight
         # expires or is cancelled. Tries after the snapshot are dropped (the
         # performance is still on sale); a sold-out hall stops the loop.
+        # A sold-out performance gets extra tries, so that the seats of failed
+        # holds are booked again.
         tries, planned = [], 0
-        while planned < target / 0.88:
+        while planned < target / (0.7 if pcode in sold_out else 0.88):
             channel = "BOX_OFFICE" if trx.random() < 0.25 else "ONLINE"
             size = trx.choices(*zip(*BOOKING_SIZE))[0]
             tries.append((hold_time(starts, channel), channel, size))
