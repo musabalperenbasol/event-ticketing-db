@@ -5,6 +5,11 @@
 -- Part 2 compares the size of the sample data with the minimum the project
 -- asks for. The build stops with an error if any check fails, so a change of
 -- the generator or of a trigger cannot leave broken data behind unnoticed.
+--
+-- Part 1 raises its error before Part 2 runs, and the error names every
+-- broken rule, so a broken rule is never reported as "sample data too small".
+-- Run with -v fixture=1 to skip Part 2 on a small test fixture (see
+-- tests/run_seat_history_fixture.sh).
 
 SET search_path = ticket;
 
@@ -174,6 +179,26 @@ SELECT check_no AS "#", rule, bad_rows AS "bad rows",
 FROM consistency_check
 ORDER BY check_no;
 
+DO $$
+DECLARE
+  failed text;
+BEGIN
+  SELECT string_agg(format('check %s "%s" (%s rows)', check_no, rule, bad_rows), '; ' ORDER BY check_no)
+  INTO failed
+  FROM consistency_check WHERE bad_rows <> 0;
+  IF failed IS NOT NULL THEN
+    RAISE EXCEPTION 'consistency checks failed: %', failed
+      USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+END;
+$$;
+
+\if :{?fixture}
+\echo 'fixture run: sample data size (Part 2) not checked'
+DROP TABLE consistency_check, booking_money, last_history;
+\quit
+\endif
+
 -- ---------------------------------------------------------------------------
 -- Part 2: size of the sample data
 -- ---------------------------------------------------------------------------
@@ -206,13 +231,7 @@ DO $$
 DECLARE
   failed text;
 BEGIN
-  SELECT string_agg(format('check %s (%s rows)', check_no, bad_rows), ', ' ORDER BY check_no) INTO failed
-  FROM consistency_check WHERE bad_rows <> 0;
-  IF failed IS NOT NULL THEN
-    RAISE EXCEPTION 'consistency checks failed: %', failed;
-  END IF;
-
-  SELECT string_agg(format('%s (%s < %s)', what, actual, minimum), ', ') INTO failed
+  SELECT string_agg(format('%s (%s < %s)', what, actual, minimum), ', ' ORDER BY what) INTO failed
   FROM volume_check WHERE actual < minimum;
   IF failed IS NOT NULL THEN
     RAISE EXCEPTION 'sample data too small: %', failed;

@@ -23,6 +23,7 @@ Term project, Project 03 — PostgreSQL Database Project. Individual work.
 | Triggers 1–3: seat status, booking status, line price and total | [sql/03_triggers.sql](sql/03_triggers.sql) |
 | Sample data (generated) | [sql/06_seed.sql](sql/06_seed.sql) from [data/generate_seed.py](data/generate_seed.py) |
 | Consistency checks of the data (run by the build) | [sql/08_checks.sql](sql/08_checks.sql) |
+| Negative test of the checks on an isolated fixture (lecturer issue #3) | [tests/run_seat_history_fixture.sh](tests/run_seat_history_fixture.sh), output [docs/seat_history_fixture.txt](docs/seat_history_fixture.txt) |
 
 ## Build
 
@@ -49,6 +50,10 @@ so the build can be repeated on the same database.
 | 7 | `sql/07_indexes.sql` | indexes |
 | 8 | `sql/08_checks.sql` | consistency checks of the stored data (totals, payments, refunds, seat history, times); the build fails if one breaks |
 
+The checks themselves are tested by `tests/run_seat_history_fixture.sh`: it builds a separate
+database `ticketing_fixture` with 4 seats and 1 booking, breaks one seat history row and
+expects the checks to fail with exactly check 6 (BR6), never with "sample data too small".
+
 ## Layout
 
 ```
@@ -57,6 +62,7 @@ build.sh
 data/    sample-data generator (writes sql/06_seed.sql)
 docs/    requirements, ER diagram, normalization, mapping, plan
 sql/     reset, schema, functions, triggers, views, security, seed, indexes, queries
+tests/   test fixtures and scripts
 ```
 
 ## Author

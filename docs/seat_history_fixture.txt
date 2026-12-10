@@ -1,0 +1,94 @@
+$ LC_ALL=C tests/run_seat_history_fixture.sh
+== 1. schema, functions and triggers into database ticketing_fixture
+== 2. checks on the clean fixture (all rules must pass)
+ #  |                                         rule                                          | bad rows | result 
+----+---------------------------------------------------------------------------------------+----------+--------
+  1 | BR9  stored booking total = booking_total() of its lines and promo code               |        0 | PASS
+  2 | BR9  payments of a booking <= its total                                               |        0 | PASS
+  3 | data confirmed and checked-in bookings are paid in full                               |        0 | PASS
+  4 | BR8  refunds of a booking <= its payments                                             |        0 | PASS
+  5 | BR4  line price = price-list price of the seat's category (no price changes yet)      |        0 | PASS
+  6 | BR6  current seat status = latest history row (status, holder, time)                  |        0 | PASS
+  7 | BR6  history of a seat chains: old_status = new_status of the row before              |        0 | PASS
+  8 | BR1  seats_remaining = number of AVAILABLE seats                                      |        0 | PASS
+  9 | BR1  every seat of the hall has a status for each performance                         |        0 | PASS
+ 10 | BR2  a HELD seat belongs to a HELD booking, a SOLD seat to a CONFIRMED/CHECKED_IN one |        0 | PASS
+ 11 | BR2  every line of a live booking holds its seat (HELD or SOLD by that booking)       |        0 | PASS
+ 12 | BR1  a seat is in at most one live booking of a performance                           |        0 | PASS
+ 13 | BR5  redemptions of a code <= max_redemptions                                         |        0 | PASS
+ 14 | BR5  redeemed inside the validity period, with the code's discount                    |        0 | PASS
+ 15 | BR3  check-ins only for CHECKED_IN bookings, and each of them has one                 |        0 | PASS
+ 16 | data door staff checks in at the venue of the performance                             |        0 | PASS
+ 17 | time booking held after the customer registered, after sales opened, before the start |        0 | PASS
+ 18 | time confirmed before the start, closed after the hold                                |        0 | PASS
+ 19 | time payment after the hold and redemption, not after the confirmation                |        0 | PASS
+ 20 | time refund after the cancellation and after the payments                             |        0 | PASS
+ 21 | time check-in after the confirmation                                                  |        0 | PASS
+ 22 | time seat history of a booking not before its hold started                            |        0 | PASS
+(22 rows)
+
+fixture run: sample data size (Part 2) not checked
+== 3. one seat history row broken
+== 4. checks as in the fixture run (-v fixture=1)
+ #  |                                         rule                                          | bad rows | result 
+----+---------------------------------------------------------------------------------------+----------+--------
+  1 | BR9  stored booking total = booking_total() of its lines and promo code               |        0 | PASS
+  2 | BR9  payments of a booking <= its total                                               |        0 | PASS
+  3 | data confirmed and checked-in bookings are paid in full                               |        0 | PASS
+  4 | BR8  refunds of a booking <= its payments                                             |        0 | PASS
+  5 | BR4  line price = price-list price of the seat's category (no price changes yet)      |        0 | PASS
+  6 | BR6  current seat status = latest history row (status, holder, time)                  |        1 | FAIL
+  7 | BR6  history of a seat chains: old_status = new_status of the row before              |        0 | PASS
+  8 | BR1  seats_remaining = number of AVAILABLE seats                                      |        0 | PASS
+  9 | BR1  every seat of the hall has a status for each performance                         |        0 | PASS
+ 10 | BR2  a HELD seat belongs to a HELD booking, a SOLD seat to a CONFIRMED/CHECKED_IN one |        0 | PASS
+ 11 | BR2  every line of a live booking holds its seat (HELD or SOLD by that booking)       |        0 | PASS
+ 12 | BR1  a seat is in at most one live booking of a performance                           |        0 | PASS
+ 13 | BR5  redemptions of a code <= max_redemptions                                         |        0 | PASS
+ 14 | BR5  redeemed inside the validity period, with the code's discount                    |        0 | PASS
+ 15 | BR3  check-ins only for CHECKED_IN bookings, and each of them has one                 |        0 | PASS
+ 16 | data door staff checks in at the venue of the performance                             |        0 | PASS
+ 17 | time booking held after the customer registered, after sales opened, before the start |        0 | PASS
+ 18 | time confirmed before the start, closed after the hold                                |        0 | PASS
+ 19 | time payment after the hold and redemption, not after the confirmation                |        0 | PASS
+ 20 | time refund after the cancellation and after the payments                             |        0 | PASS
+ 21 | time check-in after the confirmation                                                  |        0 | PASS
+ 22 | time seat history of a booking not before its hold started                            |        0 | PASS
+(22 rows)
+
+psql:sql/08_checks.sql:194: ERROR:  consistency checks failed: check 6 "BR6  current seat status = latest history row (status, holder, time)" (1 rows)
+CONTEXT:  PL/pgSQL function inline_code_block line 9 at RAISE
+(exit code of the checks: 3)
+== 5. checks as in the real build (size check on; the fixture is far too small)
+ #  |                                         rule                                          | bad rows | result 
+----+---------------------------------------------------------------------------------------+----------+--------
+  1 | BR9  stored booking total = booking_total() of its lines and promo code               |        0 | PASS
+  2 | BR9  payments of a booking <= its total                                               |        0 | PASS
+  3 | data confirmed and checked-in bookings are paid in full                               |        0 | PASS
+  4 | BR8  refunds of a booking <= its payments                                             |        0 | PASS
+  5 | BR4  line price = price-list price of the seat's category (no price changes yet)      |        0 | PASS
+  6 | BR6  current seat status = latest history row (status, holder, time)                  |        1 | FAIL
+  7 | BR6  history of a seat chains: old_status = new_status of the row before              |        0 | PASS
+  8 | BR1  seats_remaining = number of AVAILABLE seats                                      |        0 | PASS
+  9 | BR1  every seat of the hall has a status for each performance                         |        0 | PASS
+ 10 | BR2  a HELD seat belongs to a HELD booking, a SOLD seat to a CONFIRMED/CHECKED_IN one |        0 | PASS
+ 11 | BR2  every line of a live booking holds its seat (HELD or SOLD by that booking)       |        0 | PASS
+ 12 | BR1  a seat is in at most one live booking of a performance                           |        0 | PASS
+ 13 | BR5  redemptions of a code <= max_redemptions                                         |        0 | PASS
+ 14 | BR5  redeemed inside the validity period, with the code's discount                    |        0 | PASS
+ 15 | BR3  check-ins only for CHECKED_IN bookings, and each of them has one                 |        0 | PASS
+ 16 | data door staff checks in at the venue of the performance                             |        0 | PASS
+ 17 | time booking held after the customer registered, after sales opened, before the start |        0 | PASS
+ 18 | time confirmed before the start, closed after the hold                                |        0 | PASS
+ 19 | time payment after the hold and redemption, not after the confirmation                |        0 | PASS
+ 20 | time refund after the cancellation and after the payments                             |        0 | PASS
+ 21 | time check-in after the confirmation                                                  |        0 | PASS
+ 22 | time seat history of a booking not before its hold started                            |        0 | PASS
+(22 rows)
+
+psql:sql/08_checks.sql:194: ERROR:  consistency checks failed: check 6 "BR6  current seat status = latest history row (status, holder, time)" (1 rows)
+CONTEXT:  PL/pgSQL function inline_code_block line 9 at RAISE
+(exit code of the checks: 3)
+PASS: the broken seat history row is reported as check 6 (BR6), 1 row, and nothing else; never as a data volume error
+$ echo $?
+0
