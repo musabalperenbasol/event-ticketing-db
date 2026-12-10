@@ -23,6 +23,7 @@ Term project, Project 03 — PostgreSQL Database Project. Individual work.
 | Triggers 1–3: seat status, booking status, line price and total | [sql/03_triggers.sql](sql/03_triggers.sql) |
 | Sample data (generated) | [sql/06_seed.sql](sql/06_seed.sql) from [data/generate_seed.py](data/generate_seed.py) |
 | Views (5 required + updatable `v_box_office_staff` WITH CHECK OPTION) | [sql/04_views.sql](sql/04_views.sql), rejected changes shown in [sql/09_view_check_option.sql](sql/09_view_check_option.sql) |
+| Queries 1–10 (question and expected row count above each) | [sql/10_queries.sql](sql/10_queries.sql) |
 | Consistency checks of the data (run by the build) | [sql/08_checks.sql](sql/08_checks.sql) |
 | Negative test of the checks on an isolated fixture (lecturer issue #3) | [tests/run_seat_history_fixture.sh](tests/run_seat_history_fixture.sh), output [docs/seat_history_fixture.txt](docs/seat_history_fixture.txt) |
 
@@ -55,6 +56,12 @@ so the build can be repeated on the same database.
 The checks themselves are tested by `tests/run_seat_history_fixture.sh`: it builds a separate
 database `ticketing_fixture` with 4 seats and 1 booking, breaks one seat history row and
 expects the checks to fail with exactly check 6 (BR6), never with "sample data too small".
+
+Run the queries after the build (they are not part of it):
+
+```bash
+psql -d ticketing -f sql/10_queries.sql
+```
 
 ## Layout
 
