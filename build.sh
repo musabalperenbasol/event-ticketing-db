@@ -6,8 +6,9 @@
 #
 # The database is created if it does not exist. Connection settings come from
 # the usual libpq variables (PGHOST, PGPORT, PGUSER, PGPASSWORD).
-# The last step (sql/08_checks.sql) checks the stored data and fails the build
-# if any rule is broken. Performance data (perf/generate_perf_data.sql) is NOT
+# sql/08_checks.sql checks the stored data and fails the build if any rule is
+# broken; sql/09_view_check_option.sql then shows (and checks) the changes the
+# updatable view v_box_office_staff rejects, and rolls everything back. Performance data (perf/generate_perf_data.sql) is NOT
 # part of the build.
 
 set -euo pipefail
@@ -27,6 +28,7 @@ FILES=(
   sql/06_seed.sql
   sql/07_indexes.sql
   sql/08_checks.sql
+  sql/09_view_check_option.sql
 )
 
 SECONDS=0
