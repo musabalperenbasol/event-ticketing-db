@@ -293,3 +293,235 @@ LEFT JOIN price_list prem ON prem.performance_id = pr.performance_id
                          AND prem.category_code = pl.category_code
 GROUP BY e.event_id, pl.category_code, tc.rank_order, prem.price
 ORDER BY e.event_code, tc.rank_order;
+
+-- ---------------------------------------------------------------------------
+-- Query 11  (self-join)
+-- Question: List every staff member with the name of their supervisor and
+--           the headcount of the place they work at (their venue, or the
+--           head office for staff without a venue).
+-- The supervisor is found by joining staff to itself; staff at the top of
+-- the hierarchy have no supervisor and are kept (LEFT JOIN).
+-- Expected: 35 rows (one per staff member).
+-- ---------------------------------------------------------------------------
+SELECT s.staff_no,
+       s.first_name || ' ' || s.last_name           AS staff_name,
+       s.job,
+       coalesce(v.venue_code, 'HEAD OFFICE')        AS workplace,
+       sup.staff_no                                 AS supervisor_no,
+       sup.first_name || ' ' || sup.last_name       AS supervisor_name,
+       count(*) OVER (PARTITION BY s.venue_id)      AS workplace_headcount
+FROM staff s
+LEFT JOIN staff sup ON sup.staff_id = s.supervisor_id
+LEFT JOIN venue v   ON v.venue_id = s.venue_id
+ORDER BY workplace, s.staff_no;
+
+-- ---------------------------------------------------------------------------
+-- Query 12
+-- Question: Which promo codes have used more than 80 % of their maximum
+--           number of redemptions?
+-- Expected: 1 row (CAZ20, fully used: 15 of 15). YAZ26 is close with 30 of
+-- 40 (75 %) and is not listed.
+-- ---------------------------------------------------------------------------
+SELECT pc.code,
+       pc.description,
+       pc.discount_pct,
+       pc.max_redemptions,
+       count(pr.booking_id)                                          AS redemptions,
+       round(100.0 * count(pr.booking_id) / pc.max_redemptions, 1)   AS used_pct
+FROM promo_code pc
+LEFT JOIN promo_redemption pr ON pr.promo_code_id = pc.promo_code_id
+GROUP BY pc.promo_code_id
+HAVING count(pr.booking_id) > 0.80 * pc.max_redemptions
+ORDER BY used_pct DESC, pc.code;
+
+-- ---------------------------------------------------------------------------
+-- Query 13
+-- Question: How many days in advance do customers book? Average number of
+--           days from booking to performance, per event kind (concert,
+--           theatre, film) and per quarter.
+-- Booking time = start of the hold; sales only (CONFIRMED / CHECKED_IN).
+-- The quarter is the quarter of the performance date.
+-- Expected: 12 rows (3 kinds x 4 quarters of 2026).
+-- ---------------------------------------------------------------------------
+SELECT e.kind,
+       extract(year FROM p.starts_at)::int || '-Q' || extract(quarter FROM p.starts_at) AS quarter,
+       count(*)                                                                         AS bookings,
+       round(avg(extract(epoch FROM p.starts_at - b.hold_started_at) / 86400)::numeric, 1) AS avg_days_ahead
+FROM booking b
+JOIN performance p ON p.performance_id = b.performance_id
+JOIN event e       ON e.event_id = p.event_id
+WHERE b.status IN ('CONFIRMED', 'CHECKED_IN')
+GROUP BY e.kind, 2
+ORDER BY e.kind, quarter;
+
+-- ---------------------------------------------------------------------------
+-- Query 14  (relational division, NOT EXISTS ... NOT EXISTS)
+-- Question: Which ushers have been assigned to every section of hall
+--           IST01-H2 (over all its performances)?
+-- Read: there is no section of the hall for which no assignment of the
+-- usher exists.
+-- Expected: 1 row (S-011). Usher S-012 also works in IST01-H2 but has never
+-- been assigned to one of its 3 sections.
+-- ---------------------------------------------------------------------------
+SELECT u.staff_no, u.first_name || ' ' || u.last_name AS usher
+FROM staff u
+WHERE u.job = 'USHER'
+  AND NOT EXISTS (SELECT 1
+                  FROM section sc
+                  JOIN hall h ON h.hall_id = sc.hall_id
+                  WHERE h.hall_code = 'IST01-H2'
+                    AND NOT EXISTS (SELECT 1
+                                    FROM usher_assignment ua
+                                    WHERE ua.staff_id = u.staff_id
+                                      AND ua.section_id = sc.section_id))
+ORDER BY u.staff_no;
+
+-- ---------------------------------------------------------------------------
+-- Query 15  (EXCEPT and INTERSECT)
+-- Question: Which cities have customers but no venue (possible new
+--           markets), and which cities have both customers and a venue?
+-- Expected: 11 rows (5 cities with customers only, 6 with both).
+-- ---------------------------------------------------------------------------
+SELECT 'customers only' AS city_group, city
+FROM (SELECT city FROM customer
+      EXCEPT
+      SELECT city FROM venue) only_customers
+UNION ALL
+SELECT 'customers and venue', city
+FROM (SELECT city FROM customer
+      INTERSECT
+      SELECT city FROM venue) both_kinds
+ORDER BY city_group, city;
+
+-- ---------------------------------------------------------------------------
+-- Query 16  (ROLLUP)
+-- Question: What is the ticket revenue per venue and hall, with a subtotal
+--           for each venue and a grand total?
+-- Ticket revenue = line prices of CONFIRMED / CHECKED_IN bookings.
+-- Expected: 19 rows (12 halls + 6 venue subtotals + 1 grand total). The
+-- grand total (2,611,830.00) equals the sum of the revenue column of Query 1.
+-- ---------------------------------------------------------------------------
+SELECT CASE WHEN grouping(v.venue_code) = 1 THEN 'ALL VENUES' ELSE v.venue_code END AS venue,
+       CASE WHEN grouping(v.venue_code) = 1 THEN NULL
+            WHEN grouping(h.hall_code) = 1  THEN 'venue total'
+            ELSE h.hall_code END                                                 AS hall,
+       count(*)                                                                  AS tickets_sold,
+       sum(bl.unit_price)                                                        AS ticket_revenue
+FROM booking b
+JOIN booking_line bl ON bl.booking_id = b.booking_id
+JOIN performance p   ON p.performance_id = b.performance_id
+JOIN hall h          ON h.hall_id = p.hall_id
+JOIN venue v         ON v.venue_id = h.venue_id
+WHERE b.status IN ('CONFIRMED', 'CHECKED_IN')
+GROUP BY ROLLUP (v.venue_code, h.hall_code)
+ORDER BY grouping(v.venue_code), v.venue_code, grouping(h.hall_code), h.hall_code;
+
+-- ---------------------------------------------------------------------------
+-- Query 17
+-- Question: Per month, what percentage of the tickets sold were sold within
+--           the last 7 days before their performance?
+-- Sold = booking confirmed and still CONFIRMED / CHECKED_IN; a ticket is a
+-- booking line; the month is the month of the performance.
+-- Expected: 12 rows (January - December 2026).
+-- ---------------------------------------------------------------------------
+SELECT to_char(date_trunc('month', p.starts_at), 'YYYY-MM')                     AS month,
+       count(*)                                                                AS tickets_sold,
+       count(*) FILTER (WHERE b.confirmed_at >= p.starts_at - interval '7 days') AS sold_last_7_days,
+       round(100.0 * count(*) FILTER (WHERE b.confirmed_at >= p.starts_at - interval '7 days')
+             / count(*), 1)                                                    AS pct_last_7_days
+FROM booking b
+JOIN booking_line bl ON bl.booking_id = b.booking_id
+JOIN performance p   ON p.performance_id = b.performance_id
+WHERE b.status IN ('CONFIRMED', 'CHECKED_IN')
+GROUP BY 1
+ORDER BY 1;
+
+-- ---------------------------------------------------------------------------
+-- Query 18  (ABC classification)
+-- Question: Classify the events by their 2026 ticket revenue: A = the events
+--           that make the top 80 % of the revenue, B = the next 15 %,
+--           C = the rest (also events without revenue).
+-- Events are sorted by revenue; an event's class is decided by the
+-- cumulative share of the events before it, so the event that crosses the
+-- 80 % (or 95 %) line still belongs to the higher class.
+-- Expected: 40 rows (one per event): 18 in class A, 10 in B, 12 in C.
+-- ---------------------------------------------------------------------------
+WITH revenue AS (
+  SELECT e.event_id, e.event_code, e.title,
+         coalesce(sum(bl.unit_price), 0) AS ticket_revenue
+  FROM event e
+  LEFT JOIN performance p   ON p.event_id = e.event_id
+                           AND p.starts_at >= TIMESTAMPTZ '2026-01-01 00:00+03'
+                           AND p.starts_at <  TIMESTAMPTZ '2027-01-01 00:00+03'
+  LEFT JOIN booking b       ON b.performance_id = p.performance_id
+                           AND b.status IN ('CONFIRMED', 'CHECKED_IN')
+  LEFT JOIN booking_line bl ON bl.booking_id = b.booking_id
+  GROUP BY e.event_id
+),
+cumulative AS (
+  SELECT r.*,
+         100.0 * sum(ticket_revenue) OVER (ORDER BY ticket_revenue DESC, event_code)
+               / sum(ticket_revenue) OVER ()                                AS cum_pct,
+         100.0 * ticket_revenue / sum(ticket_revenue) OVER ()               AS share_pct
+  FROM revenue r
+)
+SELECT event_code,
+       title,
+       ticket_revenue,
+       round(share_pct, 2) AS share_pct,
+       round(cum_pct, 2)   AS cumulative_pct,
+       CASE WHEN cum_pct - share_pct < 80 THEN 'A'
+            WHEN cum_pct - share_pct < 95 THEN 'B'
+            ELSE 'C' END   AS abc_class
+FROM cumulative
+ORDER BY ticket_revenue DESC, event_code;
+
+-- ---------------------------------------------------------------------------
+-- Query 19  (running total)
+-- Question: Show the seat status history of performance P-0006 in time
+--           order, with the number of available seats after each change.
+-- A change into AVAILABLE adds one seat, a change out of AVAILABLE removes
+-- one. The last row equals the stored performance.seats_remaining (134).
+-- Expected: 146 rows (138 "sales opened" rows and 8 changes from bookings).
+-- ---------------------------------------------------------------------------
+SELECT h.changed_at,
+       h.history_id,
+       s.section_id,
+       s.row_label || s.seat_number                         AS seat,
+       h.old_status,
+       h.new_status,
+       b.booking_code,
+       h.reason,
+       sum(CASE WHEN h.new_status = 'AVAILABLE' THEN 1 ELSE 0 END
+         - CASE WHEN h.old_status = 'AVAILABLE' THEN 1 ELSE 0 END)
+         OVER (ORDER BY h.changed_at, h.history_id)         AS available_after
+FROM seat_status_history h
+JOIN performance p ON p.performance_id = h.performance_id
+JOIN seat s        ON s.seat_id = h.seat_id
+LEFT JOIN booking b ON b.booking_id = h.booking_id
+WHERE p.performance_code = 'P-0006'
+ORDER BY h.changed_at, h.history_id;
+
+-- ---------------------------------------------------------------------------
+-- Query 20
+-- Question: Which tickets were checked in after their performance had
+--           started? Show the minutes late and the customer's total number
+--           of late arrivals (over all their tickets).
+-- Expected: 235 rows (tickets of 61 customers).
+-- ---------------------------------------------------------------------------
+SELECT c.customer_id,
+       c.first_name || ' ' || c.last_name                                  AS customer,
+       b.booking_code,
+       ci.line_no,
+       p.performance_code,
+       p.starts_at,
+       ci.checked_in_at,
+       ci.gate,
+       floor(extract(epoch FROM ci.checked_in_at - p.starts_at) / 60)::int AS minutes_late,
+       count(*) OVER (PARTITION BY c.customer_id)                          AS customer_late_arrivals
+FROM check_in ci
+JOIN booking b     ON b.booking_id = ci.booking_id
+JOIN performance p ON p.performance_id = b.performance_id
+JOIN customer c    ON c.customer_id = b.customer_id
+WHERE ci.checked_in_at > p.starts_at
+ORDER BY customer_late_arrivals DESC, c.customer_id, ci.checked_in_at;

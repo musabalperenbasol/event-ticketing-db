@@ -12,7 +12,7 @@ Term project, Project 03 — PostgreSQL Database Project. Individual work.
 | ER diagram v1 | [docs/ER.pdf](docs/ER.pdf) (PNG: [docs/ER.png](docs/ER.png)), explained in [docs/er-notes.md](docs/er-notes.md) |
 | Part B2 and B3 (normalization) | [docs/normalization.md](docs/normalization.md), check script [docs/b2_lossless_check.sql](docs/b2_lossless_check.sql) |
 
-## Milestone 2 (in progress)
+## Milestone 2 (tag `m2`)
 
 | Item | File |
 |------|------|
@@ -23,7 +23,7 @@ Term project, Project 03 — PostgreSQL Database Project. Individual work.
 | Triggers 1–3: seat status, booking status, line price and total | [sql/03_triggers.sql](sql/03_triggers.sql) |
 | Sample data (generated) | [sql/06_seed.sql](sql/06_seed.sql) from [data/generate_seed.py](data/generate_seed.py) |
 | Views (5 required + updatable `v_box_office_staff` WITH CHECK OPTION) | [sql/04_views.sql](sql/04_views.sql), rejected changes shown in [sql/09_view_check_option.sql](sql/09_view_check_option.sql) |
-| Queries 1–10 (question and expected row count above each) | [sql/10_queries.sql](sql/10_queries.sql) |
+| Queries 1–20 (business question and expected row count above each) | [sql/10_queries.sql](sql/10_queries.sql) |
 | Consistency checks of the data (run by the build) | [sql/08_checks.sql](sql/08_checks.sql) |
 | Negative test of the checks on an isolated fixture (lecturer issue #3) | [tests/run_seat_history_fixture.sh](tests/run_seat_history_fixture.sh), output [docs/seat_history_fixture.txt](docs/seat_history_fixture.txt) |
 
@@ -62,6 +62,18 @@ Run the queries after the build (they are not part of it):
 ```bash
 psql -d ticketing -f sql/10_queries.sql
 ```
+
+Row counts of the queries on the sample data (also written above each query):
+
+| Query | 1 | 2 | 3a / 3b | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|-------|---|---|---------|---|---|---|---|---|---|----|
+| Rows | 40 | 4 | 55 / 55 | 12 | 18 | 2 | 19 | 0 | 9 | 160 |
+
+| Query | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
+|-------|----|----|----|----|----|----|----|----|----|----|
+| Rows | 35 | 1 | 12 | 1 | 11 | 19 | 12 | 40 | 146 | 235 |
+
+Query 8 is a consistency check and must return 0 rows.
 
 ## Layout
 
