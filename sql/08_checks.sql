@@ -16,7 +16,9 @@ SET search_path = ticket;
 -- ---------------------------------------------------------------------------
 -- Part 1: rules (number of rows that break the rule; must be 0)
 -- ---------------------------------------------------------------------------
-CREATE TEMP TABLE consistency_check (check_no integer PRIMARY KEY, rule text, bad_rows bigint);
+-- bad_keys names the broken rows (business keys) where a check fills it in,
+-- so a failure says WHICH performance and seat it is about, not only how many.
+CREATE TEMP TABLE consistency_check (check_no integer PRIMARY KEY, rule text, bad_rows bigint, bad_keys text);
 
 -- Sums per booking and the latest history row per seat, computed once (the
 -- checks must stay fast without the indexes of 07_indexes.sql).
@@ -30,6 +32,19 @@ CREATE TEMP TABLE last_history AS
 SELECT DISTINCT ON (performance_id, seat_id) performance_id, seat_id, new_status, booking_id, changed_at
 FROM seat_status_history
 ORDER BY performance_id, seat_id, changed_at DESC, history_id DESC;
+
+-- Rows that break check 6, with the keys of the performance and the seat.
+CREATE TEMP TABLE bad_seat_status AS
+SELECT p.performance_code, sc.section_code, s.row_label, s.seat_number,
+       ps.performance_id, ps.seat_id
+FROM performance_seat ps
+JOIN performance p ON p.performance_id = ps.performance_id
+JOIN seat s        ON s.seat_id = ps.seat_id
+JOIN section sc    ON sc.section_id = s.section_id
+LEFT JOIN last_history last ON last.performance_id = ps.performance_id AND last.seat_id = ps.seat_id
+WHERE last.new_status IS DISTINCT FROM ps.status
+   OR last.changed_at <> ps.status_since
+   OR (ps.status IN ('HELD', 'SOLD') AND last.booking_id IS DISTINCT FROM ps.held_by_booking_id);
 
 INSERT INTO consistency_check VALUES
 
@@ -57,11 +72,7 @@ INSERT INTO consistency_check VALUES
 
 -- Seats (BR1, BR6)
 ( 6, 'BR6  current seat status = latest history row (status, holder, time)',
-  (SELECT count(*) FROM performance_seat ps
-   LEFT JOIN last_history last USING (performance_id, seat_id)
-   WHERE last.new_status IS DISTINCT FROM ps.status
-      OR last.changed_at <> ps.status_since
-      OR (ps.status IN ('HELD', 'SOLD') AND last.booking_id IS DISTINCT FROM ps.held_by_booking_id))),
+  (SELECT count(*) FROM bad_seat_status)),
 
 ( 7, 'BR6  history of a seat chains: old_status = new_status of the row before',
   (SELECT count(*) FROM (
@@ -174,16 +185,37 @@ INSERT INTO consistency_check VALUES
    JOIN booking b ON b.booking_id = h.booking_id
    WHERE h.changed_at < b.hold_started_at));
 
+-- Keys of the broken rows (first 10, in key order).
+UPDATE consistency_check SET bad_keys = (
+  SELECT string_agg(k, ', ' ORDER BY performance_code, section_code, row_label, seat_number)
+  FROM (SELECT format('%s %s %s-%s', performance_code, section_code, row_label, seat_number) AS k,
+               performance_code, section_code, row_label, seat_number
+        FROM bad_seat_status
+        ORDER BY performance_code, section_code, row_label, seat_number
+        LIMIT 10) x)
+WHERE check_no = 6 AND bad_rows > 0;
+
 SELECT check_no AS "#", rule, bad_rows AS "bad rows",
        CASE WHEN bad_rows = 0 THEN 'PASS' ELSE 'FAIL' END AS result
 FROM consistency_check
 ORDER BY check_no;
 
+-- Broken rows by key (printed only when check 6 fails).
+SELECT EXISTS (SELECT FROM bad_seat_status) AS seat_status_broken \gset
+\if :seat_status_broken
+\echo 'check 6 failed for these seats (performance, section, row, seat):'
+SELECT performance_code, section_code, row_label, seat_number, performance_id, seat_id
+FROM bad_seat_status
+ORDER BY performance_code, section_code, row_label, seat_number;
+\endif
+
 DO $$
 DECLARE
   failed text;
 BEGIN
-  SELECT string_agg(format('check %s "%s" (%s rows)', check_no, rule, bad_rows), '; ' ORDER BY check_no)
+  SELECT string_agg(format('check %s "%s" (%s rows%s)', check_no, rule, bad_rows,
+                           CASE WHEN bad_keys IS NOT NULL THEN ': ' || bad_keys ELSE '' END),
+                    '; ' ORDER BY check_no)
   INTO failed
   FROM consistency_check WHERE bad_rows <> 0;
   IF failed IS NOT NULL THEN
@@ -195,7 +227,7 @@ $$;
 
 \if :{?fixture}
 \echo 'fixture run: sample data size (Part 2) not checked'
-DROP TABLE consistency_check, booking_money, last_history;
+DROP TABLE consistency_check, booking_money, last_history, bad_seat_status;
 \quit
 \endif
 
@@ -239,4 +271,4 @@ BEGIN
 END;
 $$;
 
-DROP TABLE consistency_check, volume_check, booking_money, last_history;
+DROP TABLE consistency_check, volume_check, booking_money, last_history, bad_seat_status;

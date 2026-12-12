@@ -29,6 +29,7 @@ $ LC_ALL=C tests/run_seat_history_fixture.sh
 
 fixture run: sample data size (Part 2) not checked
 == 3. one seat history row broken
+broken row: performance P-9001 (id 1), seat PAR A-1 (id 1)
 == 4. checks as in the fixture run (-v fixture=1)
  #  |                                         rule                                          | bad rows | result 
 ----+---------------------------------------------------------------------------------------+----------+--------
@@ -56,8 +57,14 @@ fixture run: sample data size (Part 2) not checked
  22 | time seat history of a booking not before its hold started                            |        0 | PASS
 (22 rows)
 
-psql:sql/08_checks.sql:194: ERROR:  consistency checks failed: check 6 "BR6  current seat status = latest history row (status, holder, time)" (1 rows)
-CONTEXT:  PL/pgSQL function inline_code_block line 9 at RAISE
+check 6 failed for these seats (performance, section, row, seat):
+ performance_code | section_code | row_label | seat_number | performance_id | seat_id 
+------------------+--------------+-----------+-------------+----------------+---------
+ P-9001           | PAR          | A         |           1 |              1 |       1
+(1 row)
+
+psql:sql/08_checks.sql:226: ERROR:  consistency checks failed: check 6 "BR6  current seat status = latest history row (status, holder, time)" (1 rows: P-9001 PAR A-1)
+CONTEXT:  PL/pgSQL function inline_code_block line 11 at RAISE
 (exit code of the checks: 3)
 == 5. checks as in the real build (size check on; the fixture is far too small)
  #  |                                         rule                                          | bad rows | result 
@@ -86,9 +93,15 @@ CONTEXT:  PL/pgSQL function inline_code_block line 9 at RAISE
  22 | time seat history of a booking not before its hold started                            |        0 | PASS
 (22 rows)
 
-psql:sql/08_checks.sql:194: ERROR:  consistency checks failed: check 6 "BR6  current seat status = latest history row (status, holder, time)" (1 rows)
-CONTEXT:  PL/pgSQL function inline_code_block line 9 at RAISE
+check 6 failed for these seats (performance, section, row, seat):
+ performance_code | section_code | row_label | seat_number | performance_id | seat_id 
+------------------+--------------+-----------+-------------+----------------+---------
+ P-9001           | PAR          | A         |           1 |              1 |       1
+(1 row)
+
+psql:sql/08_checks.sql:226: ERROR:  consistency checks failed: check 6 "BR6  current seat status = latest history row (status, holder, time)" (1 rows: P-9001 PAR A-1)
+CONTEXT:  PL/pgSQL function inline_code_block line 11 at RAISE
 (exit code of the checks: 3)
-PASS: the broken seat history row is reported as check 6 (BR6), 1 row, and nothing else; never as a data volume error
+PASS: the broken seat history row is reported as check 6 (BR6), 1 row, keyed P-9001 PAR A-1 (1, 1), and nothing else; never as a data volume error
 $ echo $?
 0

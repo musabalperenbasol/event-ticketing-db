@@ -25,7 +25,7 @@ Term project, Project 03 — PostgreSQL Database Project. Individual work.
 | Views (5 required + updatable `v_box_office_staff` WITH CHECK OPTION) | [sql/04_views.sql](sql/04_views.sql), rejected changes shown in [sql/09_view_check_option.sql](sql/09_view_check_option.sql) |
 | Queries 1–20 (business question and expected row count above each) | [sql/10_queries.sql](sql/10_queries.sql) |
 | Consistency checks of the data (run by the build) | [sql/08_checks.sql](sql/08_checks.sql) |
-| Negative test of the checks on an isolated fixture (lecturer issue #3) | [tests/run_seat_history_fixture.sh](tests/run_seat_history_fixture.sh), output [docs/seat_history_fixture.txt](docs/seat_history_fixture.txt) |
+| Negative test of the checks on an isolated fixture (lecturer issues #3, #4) | [tests/run_seat_history_fixture.sh](tests/run_seat_history_fixture.sh), output [docs/seat_history_fixture.txt](docs/seat_history_fixture.txt) |
 
 ## Build
 
@@ -54,8 +54,10 @@ so the build can be repeated on the same database.
 | 9 | `sql/09_view_check_option.sql` | updates through `v_box_office_staff`: allowed ones, and the ones WITH CHECK OPTION rejects (all rolled back) |
 
 The checks themselves are tested by `tests/run_seat_history_fixture.sh`: it builds a separate
-database `ticketing_fixture` with 4 seats and 1 booking, breaks one seat history row and
-expects the checks to fail with exactly check 6 (BR6), never with "sample data too small".
+database `ticketing_fixture` with 4 seats and 2 performances (seat A-1 held in both), breaks
+the seat history row of P-9001 seat PAR A-1 and expects the checks to fail with exactly check 6
+(BR6), never with "sample data too small". It also checks the keys the failure names: exactly
+P-9001 PAR A-1 (with its performance and seat ids), never P-9002 or another seat.
 
 Run the queries after the build (they are not part of it):
 
