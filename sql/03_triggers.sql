@@ -4,6 +4,9 @@
 --   trigger 2  booking status transitions, confirmation checks, seat release (BR2, BR3)
 --   trigger 3  booking_line price from the price list + booking total (BR4, BR9)
 --   trigger 4  audit of price-list prices and organizer contract terms (BR11)
+--   trigger 5  payments: never more than the booking total (BR9)
+--   trigger 6  refunds: only for cancelled bookings, never more than paid (BR8)
+--   trigger 7  promo redemption: validity period, max_redemptions, copied discount (BR5)
 --   guards     the derived columns (current seat status, seats_remaining,
 --              total_amount) can only be changed by these triggers
 --
@@ -408,22 +411,38 @@ CREATE TRIGGER booking_line_price
 -- Recomputes the stored total of every booking touched by the statement.
 -- Statement-level with transition tables, so inserting 5 lines updates the
 -- booking once, not 5 times.
+-- A lower total must still cover what was paid (BR9): e.g. a promo code
+-- redeemed or a line removed after a payment is rejected.
 CREATE FUNCTION trg_booking_total_refresh()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
+DECLARE
+  touched  integer[];
+  bad      record;
 BEGIN
   IF TG_OP IN ('INSERT', 'UPDATE') THEN
-    UPDATE booking b
-    SET total_amount = booking_total(b.booking_id)
-    WHERE b.booking_id IN (SELECT booking_id FROM new_rows)
-      AND b.total_amount IS DISTINCT FROM booking_total(b.booking_id);
+    SELECT array_agg(DISTINCT booking_id) INTO touched FROM new_rows;
   END IF;
   IF TG_OP IN ('UPDATE', 'DELETE') THEN
-    UPDATE booking b
-    SET total_amount = booking_total(b.booking_id)
-    WHERE b.booking_id IN (SELECT booking_id FROM old_rows)
-      AND b.total_amount IS DISTINCT FROM booking_total(b.booking_id);
+    SELECT coalesce(touched, '{}') || array_agg(DISTINCT booking_id) INTO touched FROM old_rows;
+  END IF;
+
+  UPDATE booking b
+  SET total_amount = booking_total(b.booking_id)
+  WHERE b.booking_id = ANY (touched)
+    AND b.total_amount IS DISTINCT FROM booking_total(b.booking_id);
+
+  SELECT b.booking_code, b.total_amount, sum(pa.amount) AS paid INTO bad
+  FROM booking b JOIN payment pa ON pa.booking_id = b.booking_id
+  WHERE b.booking_id = ANY (touched)
+  GROUP BY b.booking_id
+  HAVING sum(pa.amount) > b.total_amount
+  LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'booking %: the new total % TRY would be less than the % TRY already paid',
+      bad.booking_code, bad.total_amount, bad.paid
+      USING ERRCODE = 'check_violation';
   END IF;
   RETURN NULL;
 END;
@@ -508,3 +527,173 @@ CREATE TRIGGER organizer_contract_audit
   AFTER UPDATE OR DELETE ON organizer
   FOR EACH ROW EXECUTE FUNCTION trg_audit('organizer_id',
                                           'commission_rate,contract_fee,contract_start,contract_end');
+
+-- ---------------------------------------------------------------------------
+-- Trigger 5: payments (BR9)
+--
+-- The booking row is locked (FOR UPDATE), so two payments of one booking at
+-- the same time are checked one after the other.
+--   * a payment is made while the booking is HELD or CONFIRMED;
+--   * a payment stays with its booking;
+--   * all payments of a booking <= its total;
+--   * changing or deleting a payment never leaves less paid than refunded (BR8).
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION trg_payment_check()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  b           booking%ROWTYPE;
+  v_others    numeric(12,2);
+  v_refunded  numeric(12,2);
+  v_paid      numeric(12,2);
+BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.booking_id <> OLD.booking_id THEN
+    RAISE EXCEPTION 'payment % belongs to booking % and cannot move to another booking',
+      OLD.payment_id, OLD.booking_id
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  SELECT * INTO b FROM booking
+  WHERE booking_id = CASE WHEN TG_OP = 'DELETE' THEN OLD.booking_id ELSE NEW.booking_id END
+  FOR UPDATE;
+
+  IF TG_OP = 'INSERT' AND b.status NOT IN ('HELD', 'CONFIRMED') THEN
+    RAISE EXCEPTION 'booking % is %; payments are taken only for HELD or CONFIRMED bookings',
+      b.booking_code, b.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  SELECT coalesce(sum(amount), 0) INTO v_others
+  FROM payment
+  WHERE booking_id = b.booking_id
+    AND (TG_OP = 'INSERT' OR payment_id <> OLD.payment_id);
+  v_paid := v_others + CASE WHEN TG_OP = 'DELETE' THEN 0 ELSE NEW.amount END;
+
+  IF v_paid > b.total_amount THEN
+    RAISE EXCEPTION 'booking %: payments would be % TRY (% already paid + %), more than the total of % TRY',
+      b.booking_code, v_paid, v_others, NEW.amount, b.total_amount
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF TG_OP <> 'INSERT' THEN
+    SELECT coalesce(sum(amount), 0) INTO v_refunded FROM refund WHERE booking_id = b.booking_id;
+    IF v_paid < v_refunded THEN
+      RAISE EXCEPTION 'booking %: % TRY was refunded, so the payments cannot drop to % TRY',
+        b.booking_code, v_refunded, v_paid
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+END;
+$$;
+
+CREATE TRIGGER payment_check
+  BEFORE INSERT OR UPDATE OR DELETE ON payment
+  FOR EACH ROW EXECUTE FUNCTION trg_payment_check();
+
+-- ---------------------------------------------------------------------------
+-- Trigger 6: refunds (BR8)
+--
+--   * only a CANCELLED booking is refunded (in one or more parts);
+--   * a refund stays with its booking;
+--   * all refunds of a booking <= all its payments.
+-- The booking row is locked, as for payments.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION trg_refund_check()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  b         booking%ROWTYPE;
+  v_others  numeric(12,2);
+  v_paid    numeric(12,2);
+BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.booking_id <> OLD.booking_id THEN
+    RAISE EXCEPTION 'refund % belongs to booking % and cannot move to another booking',
+      OLD.refund_id, OLD.booking_id
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  SELECT * INTO b FROM booking WHERE booking_id = NEW.booking_id FOR UPDATE;
+
+  IF b.status <> 'CANCELLED' THEN
+    RAISE EXCEPTION 'booking % is %; only CANCELLED bookings are refunded', b.booking_code, b.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  SELECT coalesce(sum(amount), 0) INTO v_others
+  FROM refund
+  WHERE booking_id = b.booking_id
+    AND (TG_OP = 'INSERT' OR refund_id <> OLD.refund_id);
+  SELECT coalesce(sum(amount), 0) INTO v_paid FROM payment WHERE booking_id = b.booking_id;
+
+  IF v_others + NEW.amount > v_paid THEN
+    RAISE EXCEPTION 'booking %: refunds would be % TRY (% already refunded + %), more than the % TRY paid',
+      b.booking_code, v_others + NEW.amount, v_others, NEW.amount, v_paid
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER refund_check
+  BEFORE INSERT OR UPDATE ON refund
+  FOR EACH ROW EXECUTE FUNCTION trg_refund_check();
+
+-- ---------------------------------------------------------------------------
+-- Trigger 7: promo code redemption (BR5)
+--
+-- BEFORE INSERT:
+--   * the promo code row is locked (FOR UPDATE): redemptions of one code are
+--     counted one after the other, so two sessions can never both take the
+--     last use (see the write-skew experiment in concurrency/);
+--   * the booking is HELD (a code is entered before paying);
+--   * redeemed_at is inside [valid_from, valid_to);
+--   * fewer than max_redemptions redemptions exist so far;
+--   * discount_pct is copied from the code (a value given by the caller is
+--     ignored), so a later change of the code does not change the booking.
+-- The booking-uses-one-code rule is the primary key (booking_id).
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION trg_promo_redemption_check()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  pc      promo_code%ROWTYPE;
+  b       booking%ROWTYPE;
+  v_used  integer;
+BEGIN
+  SELECT * INTO pc FROM promo_code WHERE promo_code_id = NEW.promo_code_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'promo code % does not exist', NEW.promo_code_id
+      USING ERRCODE = 'foreign_key_violation';
+  END IF;
+
+  SELECT * INTO b FROM booking WHERE booking_id = NEW.booking_id;
+  IF FOUND AND b.status <> 'HELD' THEN
+    RAISE EXCEPTION 'booking % is %; a promo code can only be added to a HELD booking', b.booking_code, b.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF NEW.redeemed_at < pc.valid_from OR NEW.redeemed_at >= pc.valid_to THEN
+    RAISE EXCEPTION 'promo code % is valid from % to %, not at %', pc.code, pc.valid_from, pc.valid_to, NEW.redeemed_at
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  SELECT count(*) INTO v_used FROM promo_redemption WHERE promo_code_id = pc.promo_code_id;
+  IF v_used >= pc.max_redemptions THEN
+    RAISE EXCEPTION 'promo code % has been used % times; its limit is %', pc.code, v_used, pc.max_redemptions
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  NEW.discount_pct := pc.discount_pct;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER promo_redemption_check
+  BEFORE INSERT ON promo_redemption
+  FOR EACH ROW EXECUTE FUNCTION trg_promo_redemption_check();
