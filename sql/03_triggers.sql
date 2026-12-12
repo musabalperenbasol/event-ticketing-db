@@ -3,9 +3,9 @@
 --   trigger 1  seat_status_history -> performance_seat + performance.seats_remaining (BR1, BR6)
 --   trigger 2  booking status transitions, confirmation checks, seat release (BR2, BR3)
 --   trigger 3  booking_line price from the price list + booking total (BR4, BR9)
+--   trigger 4  audit of price-list prices and organizer contract terms (BR11)
 --   guards     the derived columns (current seat status, seats_remaining,
 --              total_amount) can only be changed by these triggers
--- (Trigger 4, the audit trigger for BR11, follows later.)
 --
 -- The seed (06_seed.sql) runs after this file, so all sample data goes
 -- through these rules.
@@ -458,3 +458,53 @@ CREATE TRIGGER promo_redemption_total_del
   AFTER DELETE ON promo_redemption
   REFERENCING OLD TABLE AS old_rows
   FOR EACH STATEMENT EXECUTE FUNCTION trg_booking_total_refresh();
+
+-- ---------------------------------------------------------------------------
+-- Trigger 4: audit log (BR11)
+--
+-- AFTER UPDATE OR DELETE on price_list and on organizer: one audit_log row
+-- per changed row with the key of the row, the old and new values of the
+-- audited columns as jsonb, current_user and now(). An UPDATE that does not
+-- change an audited column (e.g. only an organizer's phone) is not logged.
+-- A new price-list row or organizer is not a change of a price or of a
+-- contract and is not logged either.
+--   TG_ARGV[0] = key columns, TG_ARGV[1] = audited columns (comma-separated)
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION trg_audit()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  key_cols   text[] := string_to_array(TG_ARGV[0], ',');
+  data_cols  text[] := string_to_array(TG_ARGV[1], ',');
+  row_j      jsonb;
+  old_j      jsonb;
+  new_j      jsonb;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    row_j := to_jsonb(OLD);
+  ELSE
+    row_j := to_jsonb(NEW);
+    SELECT jsonb_object_agg(c, to_jsonb(NEW) -> c) INTO new_j FROM unnest(data_cols) c;
+  END IF;
+  SELECT jsonb_object_agg(c, to_jsonb(OLD) -> c) INTO old_j FROM unnest(data_cols) c;
+
+  IF TG_OP = 'UPDATE' AND old_j = new_j THEN
+    RETURN NULL;                               -- no audited column changed
+  END IF;
+
+  INSERT INTO audit_log (table_name, operation, row_key, old_data, new_data, changed_by, changed_at)
+  SELECT TG_TABLE_NAME, TG_OP, jsonb_object_agg(c, row_j -> c), old_j, new_j, current_user, now()
+  FROM unnest(key_cols) c;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER price_list_audit
+  AFTER UPDATE OR DELETE ON price_list
+  FOR EACH ROW EXECUTE FUNCTION trg_audit('performance_id,category_code', 'category_code,price');
+
+CREATE TRIGGER organizer_contract_audit
+  AFTER UPDATE OR DELETE ON organizer
+  FOR EACH ROW EXECUTE FUNCTION trg_audit('organizer_id',
+                                          'commission_rate,contract_fee,contract_start,contract_end');
