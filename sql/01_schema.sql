@@ -199,6 +199,7 @@ CREATE TABLE staff (
                                                  'MARKETING_OFFICER')),
   venue_id       integer REFERENCES venue ON DELETE RESTRICT,           -- NULL = head office
   supervisor_id  integer REFERENCES staff ON DELETE SET NULL,           -- NULL = top of the hierarchy
+  db_user        text    UNIQUE,                                         -- login role of this person, if any
   hired_on       date    NOT NULL,
   CHECK (supervisor_id <> staff_id),
   UNIQUE (staff_id, job)                    -- target of usher_assignment's (staff, job) FK
@@ -262,7 +263,9 @@ CREATE TABLE booking_line (
   seat_id        integer  NOT NULL REFERENCES seat (seat_id) ON DELETE RESTRICT,
   unit_price     positive_amount NOT NULL,
   PRIMARY KEY (booking_id, line_no),
-  UNIQUE (booking_id, seat_id)                                  -- a seat once per booking
+  -- A seat once per booking. Checked at the end of each statement, so that
+  -- move_booking can swap the seats of two lines in one UPDATE (BR7).
+  CONSTRAINT booking_line_seat_uk UNIQUE (booking_id, seat_id) DEFERRABLE INITIALLY IMMEDIATE
 );
 
 -- ---------------------------------------------------------------------------
@@ -290,20 +293,22 @@ CREATE TABLE performance_seat (
 -- old_status is NULL only for the first row of a seat (its creation).
 -- Deleting a performance (only possible without bookings) deletes its seat
 -- statuses and, through them, this history (BR10).
+-- booking_id references the booking alone, not (booking, performance): a
+-- booking moved to another performance (move_booking, BR7) keeps its history
+-- rows of the old performance. The current status still cannot point to a
+-- booking of another performance: performance_seat's composite FK checks it.
 CREATE TABLE seat_status_history (
   history_id      bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   performance_id  integer     NOT NULL,
   seat_id         integer     NOT NULL,
   old_status      seat_status,
   new_status      seat_status NOT NULL,
-  booking_id      integer,                                      -- booking that caused the change
+  booking_id      integer     REFERENCES booking ON DELETE RESTRICT,  -- booking that caused the change
   changed_at      timestamptz NOT NULL DEFAULT now(),
   changed_by      text        NOT NULL DEFAULT current_user,
   reason          text,
   FOREIGN KEY (performance_id, seat_id)
     REFERENCES performance_seat ON DELETE CASCADE,
-  FOREIGN KEY (booking_id, performance_id)
-    REFERENCES booking (booking_id, performance_id) ON DELETE RESTRICT,
   CONSTRAINT history_change_ck CHECK (old_status IS DISTINCT FROM new_status),
   CONSTRAINT history_holder_ck CHECK (new_status NOT IN ('HELD', 'SOLD') OR booking_id IS NOT NULL)
 );

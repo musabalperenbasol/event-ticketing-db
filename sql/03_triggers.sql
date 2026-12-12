@@ -102,6 +102,7 @@ AS $$
 DECLARE
   cur         performance_seat%ROWTYPE;
   b_status    booking_status;
+  b_perf      integer;
   transition  text;
 BEGIN
   SELECT * INTO cur
@@ -160,7 +161,12 @@ BEGIN
   END IF;
 
   IF NEW.booking_id IS NOT NULL THEN
-    SELECT status INTO b_status FROM booking WHERE booking_id = NEW.booking_id;
+    SELECT status, performance_id INTO b_status, b_perf FROM booking WHERE booking_id = NEW.booking_id;
+    IF NEW.new_status IN ('HELD', 'SOLD') AND b_perf IS DISTINCT FROM NEW.performance_id THEN
+      RAISE EXCEPTION 'seat % of performance %: booking % is for performance %, not for this one',
+        NEW.seat_id, NEW.performance_id, NEW.booking_id, b_perf
+        USING ERRCODE = 'check_violation';
+    END IF;
   END IF;
 
   transition := NEW.old_status || ' -> ' || NEW.new_status;
