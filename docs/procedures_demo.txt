@@ -1,0 +1,94 @@
+$ LC_ALL=C psql -X -q -v ON_ERROR_STOP=1 -d ticketing -f sql/11_procedures_demo.sql
+== 1. seat_map(P-990001), first seats of each section, and promo_uses_left
+ seat_id | section_code | section_name | category_code | row_label | seat_number |  status   | price  
+---------+--------------+--------------+---------------+-----------+-------------+-----------+--------
+    1871 | BAL          | Balkon       | CAT2          | A         |           1 | AVAILABLE | 400.00
+    1872 | BAL          | Balkon       | CAT2          | A         |           2 | AVAILABLE | 400.00
+    1913 | PAR          | Parter       | CAT1          | A         |           1 | AVAILABLE | 600.00
+    1914 | PAR          | Parter       | CAT1          | A         |           2 | AVAILABLE | 600.00
+    1997 | VIP          | Ön Sıra      | VIP           | A         |           1 | AVAILABLE | 900.00
+    1998 | VIP          | Ön Sıra      | VIP           | A         |           2 | AVAILABLE | 900.00
+(6 rows)
+
+   code   | max_redemptions | uses_left 
+----------+-----------------+-----------
+ ACILIS25 |              40 |        23
+ BAHAR26  |              90 |        56
+ CAZ20    |              15 |         0
+ EKIM25   |              20 |        11
+(4 rows)
+
+== 2. B-990001: hold PAR A-1, A-2 -> pay -> confirm
+ booking_code | status | total_amount 
+--------------+--------+--------------
+ B-990001     | HELD   |      1464.00
+(1 row)
+
+ booking_code |  status   |        seat         | unit_price | seat_status 
+--------------+-----------+---------------------+------------+-------------
+ B-990001     | CONFIRMED | PAR A-1 (seat 1913) |     600.00 | SOLD
+ B-990001     | CONFIRMED | PAR A-2 (seat 1914) |     600.00 | SOLD
+(2 rows)
+
+== 3. B-990002: hold PAR C-1, C-2, pay, confirm, check in line 1 at G1 (door staff S-034)
+ booking_code |   status   | line_no | gate | staff_no 
+--------------+------------+---------+------+----------
+ B-990002     | CHECKED_IN |       1 | G1   | S-034
+(1 row)
+
+-- the same ticket again, at gate G2: must be rejected (expected error below)
+psql:sql/11_procedures_demo.sql:138: ERROR:  check_in_ticket, booking B-990002 line 1: ticket for seat PAR C-1 (seat 1941) was already checked in at gate G1 at 2026-12-12 10:03:03.970384+03 by S-034
+CONTEXT:  PL/pgSQL function check_in_ticket(integer,integer,text,integer) line 81 at RAISE
+== 4. move B-990001 to P-990002 (tomorrow), PAR A-1, A-2 -> PAR B-1, B-2
+ booking_code |  status   | performance_code |        seat         | unit_price | seat_status | total_amount 
+--------------+-----------+------------------+---------------------+------------+-------------+--------------
+ B-990001     | CONFIRMED | P-990002         | PAR B-1 (seat 1927) |     600.00 | SOLD        |      1464.00
+ B-990001     | CONFIRMED | P-990002         | PAR B-2 (seat 1928) |     600.00 | SOLD        |      1464.00
+(2 rows)
+
+      old_seat       |  status   
+---------------------+-----------
+ PAR A-1 (seat 1913) | AVAILABLE
+ PAR A-2 (seat 1914) | AVAILABLE
+(2 rows)
+
+== 5. trigger 4: a price change and a contract-term change go to audit_log
+ table_name | operation |                     row_key                      |                                                      old_data                                                      |                                                      new_data                                                      |    changed_by     
+------------+-----------+--------------------------------------------------+--------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------+-------------------
+ price_list | UPDATE    | {"category_code": "CAT1", "performance_id": 123} | {"price": 600.00, "category_code": "CAT1"}                                                                         | {"price": 650.00, "category_code": "CAT1"}                                                                         | musabalperenbasol
+ organizer  | UPDATE    | {"organizer_id": 1}                              | {"contract_end": "2027-08-31", "contract_fee": 48000.00, "contract_start": "2025-09-01", "commission_rate": 12.50} | {"contract_end": "2027-08-31", "contract_fee": 48000.00, "contract_start": "2025-09-01", "commission_rate": 13.50} | musabalperenbasol
+(2 rows)
+
+ booking_code | total_amount 
+--------------+--------------
+ B-990001     |      1464.00
+(1 row)
+
+== 6. G1 a: B-990003 holds PAR A-5, A-6, C-1; C-1 is SOLD (B-990002)
+-- expected error below
+psql:sql/11_procedures_demo.sql:196: ERROR:  hold_seats, booking B-990003: seat PAR C-1 (seat 1941) of performance P-990001 is SOLD, not AVAILABLE
+CONTEXT:  PL/pgSQL function take_seat(text,integer,integer,seat_status,integer,text) line 13 at RAISE
+SQL statement "SELECT take_seat(v_ctx, p.performance_id, v_seat, 'HELD', b.booking_id, 'seat held')"
+PL/pgSQL function hold_seats(integer,integer[]) line 75 at PERFORM
+ lines_before | lines_after | seats_remaining_before | seats_remaining_after | history_rows_of_booking | history_ids_used_and_undone |                         seats_a5_a6                          
+--------------+-------------+------------------------+-----------------------+-------------------------+-----------------------------+--------------------------------------------------------------
+            0 |           0 |                    136 |                   136 |                       0 |                           2 | PAR A-5 (seat 1917) AVAILABLE, PAR A-6 (seat 1918) AVAILABLE
+(1 row)
+
+G1 a: PASS - 2 seats were held inside the call, nothing of it is left
+== 7. G1 b: B-990004 (P-990001, PAR A-7, A-8, confirmed) moves to P-990002, PAR B-4, B-5;
+           B-5 is HELD there by B-990005
+-- expected error below
+psql:sql/11_procedures_demo.sql:240: ERROR:  move_booking, booking B-990004: seat PAR B-5 (seat 1931) of performance P-990002 is HELD, not AVAILABLE
+CONTEXT:  PL/pgSQL function take_seat(text,integer,integer,seat_status,integer,text) line 13 at RAISE
+SQL statement "SELECT take_seat(v_ctx, p_new.performance_id, v_seat, 'SOLD', b.booking_id,
+                      'booking moved from ' || p_old.performance_code)"
+PL/pgSQL function move_booking(integer,integer,integer[]) line 102 at PERFORM
+ booking_code |  status   | performance_code |                       seats                        | new_seat_b4 | history_ids_used_and_undone 
+--------------+-----------+------------------+----------------------------------------------------+-------------+-----------------------------
+ B-990004     | CONFIRMED | P-990001         | PAR A-7 (seat 1919) SOLD, PAR A-8 (seat 1920) SOLD | AVAILABLE   |                           3
+(1 row)
+
+G1 b: PASS - 2 old seats released and 1 new seat sold inside the call, nothing of it is left
+$ echo $?
+0

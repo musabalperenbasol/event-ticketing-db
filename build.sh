@@ -8,8 +8,10 @@
 # the usual libpq variables (PGHOST, PGPORT, PGUSER, PGPASSWORD).
 # sql/08_checks.sql checks the stored data and fails the build if any rule is
 # broken; sql/09_view_check_option.sql then shows (and checks) the changes the
-# updatable view v_box_office_staff rejects, and rolls everything back. Performance data (perf/generate_perf_data.sql) is NOT
-# part of the build.
+# updatable view v_box_office_staff rejects, and sql/11_procedures_demo.sql
+# runs the functions, procedures and the audit trigger, including the G1
+# failures in the middle of a procedure; both roll everything back.
+# Performance data (perf/generate_perf_data.sql) is NOT part of the build.
 
 set -euo pipefail
 
@@ -29,6 +31,7 @@ FILES=(
   sql/07_indexes.sql
   sql/08_checks.sql
   sql/09_view_check_option.sql
+  sql/11_procedures_demo.sql
 )
 
 SECONDS=0
