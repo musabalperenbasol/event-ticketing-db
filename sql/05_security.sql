@@ -43,16 +43,30 @@ SET search_path = ticket;
 -- ---------------------------------------------------------------------------
 -- Roles (00_reset.sql drops them before every build)
 -- ---------------------------------------------------------------------------
-CREATE ROLE ticket_admin      NOLOGIN;
-CREATE ROLE box_office_clerk  NOLOGIN;
-CREATE ROLE door_staff        NOLOGIN;
-CREATE ROLE event_planner     NOLOGIN;
-CREATE ROLE finance_officer   NOLOGIN;
-CREATE ROLE marketing_officer NOLOGIN;
-CREATE ROLE auditor           NOLOGIN;
+-- A role kept by 00_reset.sql (still used by another database of the
+-- cluster) is reused; its attributes are set again here.
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN SELECT * FROM (VALUES
+      ('ticket_admin', 'NOLOGIN'), ('box_office_clerk', 'NOLOGIN'), ('door_staff', 'NOLOGIN'),
+      ('event_planner', 'NOLOGIN'), ('finance_officer', 'NOLOGIN'), ('marketing_officer', 'NOLOGIN'),
+      ('auditor', 'NOLOGIN'), ('demo_box_office', 'LOGIN'), ('demo_door', 'LOGIN')) v(name, login)
+  LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r.name) THEN
+      EXECUTE format('CREATE ROLE %I', r.name);
+    END IF;
+    EXECUTE format('ALTER ROLE %I %s NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOREPLICATION NOBYPASSRLS',
+                   r.name, r.login);
+  END LOOP;
+END
+$$;
 
-CREATE ROLE demo_box_office LOGIN IN ROLE box_office_clerk;
-CREATE ROLE demo_door       LOGIN IN ROLE door_staff;
+SET client_min_messages = warning;      -- no notice if the membership already exists
+GRANT box_office_clerk TO demo_box_office;
+GRANT door_staff       TO demo_door;
+RESET client_min_messages;
 
 COMMENT ON ROLE ticket_admin      IS 'Ladin Tickets: administrator (all data, owner of the SECURITY DEFINER routines)';
 COMMENT ON ROLE box_office_clerk  IS 'Ladin Tickets: box-office clerk';

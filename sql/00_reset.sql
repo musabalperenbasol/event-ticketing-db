@@ -26,6 +26,9 @@ DROP SCHEMA IF EXISTS ticket CASCADE;
 -- Project roles: seven group roles and two demo login users.
 -- DROP OWNED BY removes their remaining privileges in this database
 -- (for example on the database itself) so that DROP ROLE succeeds.
+-- Roles belong to the whole cluster: if another database built from this
+-- project (e.g. the test fixture ticketing_fixture) still uses a role, the
+-- role cannot be dropped; it is then kept, and 05_security.sql reuses it.
 DO $$
 DECLARE
   r text;
@@ -37,7 +40,11 @@ BEGIN
   ] LOOP
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
       EXECUTE format('DROP OWNED BY %I', r);
-      EXECUTE format('DROP ROLE %I', r);
+      BEGIN
+        EXECUTE format('DROP ROLE %I', r);
+      EXCEPTION WHEN dependent_objects_still_exist THEN
+        RAISE NOTICE 'role % is still used in another database; it is kept and reused', r;
+      END;
     END IF;
   END LOOP;
 END
