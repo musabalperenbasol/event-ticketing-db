@@ -10,7 +10,8 @@
 # broken; sql/09_view_check_option.sql then shows (and checks) the changes the
 # updatable view v_box_office_staff rejects, and sql/11_procedures_demo.sql
 # runs the functions, procedures and the audit trigger, including the G1
-# failures in the middle of a procedure; both roll everything back.
+# failures in the middle of a procedure; sql/20_tests.sql tests BR1-BR12
+# (breaking and valid operations). All three roll everything back.
 # Performance data (perf/generate_perf_data.sql) is NOT part of the build.
 
 set -euo pipefail
@@ -32,6 +33,7 @@ FILES=(
   sql/08_checks.sql
   sql/09_view_check_option.sql
   sql/11_procedures_demo.sql
+  sql/20_tests.sql
 )
 
 SECONDS=0

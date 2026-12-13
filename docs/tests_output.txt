@@ -1,0 +1,156 @@
+$ LC_ALL=C psql -X -q -v ON_ERROR_STOP=1 -d ticketing -f sql/20_tests.sql
+== Tests of BR1-BR12
+ n  |  br  |  kind  |                                                test                                                | outcome 
+----+------+--------+----------------------------------------------------------------------------------------------------+---------
+  1 | BR1  | valid  | B-990101 holds PAR A-1, A-2 of P-990101                                                            | PASS
+  2 | BR1  | state  | A-1 and A-2 are HELD by B-990101, seats_remaining = AVAILABLE count                                | PASS
+  3 | BR1  | breaks | B-990102 holds PAR A-1, already HELD by B-990101                                                   | PASS
+  4 | BR1  | breaks | the same seat twice in one hold                                                                    | PASS
+  5 | BR1  | breaks | a second current-status row for PAR A-1                                                            | PASS
+  6 | BR1  | breaks | seats_remaining set by hand to -1                                                                  | PASS
+  7 | BR2  | breaks | confirm B-990102 without any ticket                                                                | PASS
+  8 | BR2  | valid  | B-990103 holds PAR A-3                                                                             | PASS
+  9 | BR2  | breaks | confirm B-990103 11 minutes after its hold started                                                 | PASS
+ 10 | BR2  | breaks | confirm B-990101 with nothing paid                                                                 | PASS
+ 11 | BR2  | breaks | set B-990102 CONFIRMED directly, without any ticket                                                | PASS
+ 12 | BR2  | valid  | pay B-990101 in full and confirm it                                                                | PASS
+ 13 | BR2  | state  | B-990101 is CONFIRMED and PAR A-1, A-2 are SOLD to it                                              | PASS
+ 14 | BR3  | breaks | B-990102 HELD expires before its 10 minutes are over                                               | PASS
+ 15 | BR3  | valid  | B-990103 (hold ran out) expires; PAR A-3 is released                                               | PASS
+ 16 | BR3  | state  | PAR A-3 is AVAILABLE again                                                                         | PASS
+ 17 | BR3  | breaks | B-990103 EXPIRED -> HELD                                                                           | PASS
+ 18 | BR3  | breaks | check in a ticket of HELD booking B-990102                                                         | PASS
+ 19 | BR3  | valid  | check in line 1 of B-990101 at G1                                                                  | PASS
+ 20 | BR3  | state  | the first check-in moved B-990101 to CHECKED_IN                                                    | PASS
+ 21 | BR3  | breaks | check in line 1 of B-990101 again, at G2                                                           | PASS
+ 22 | BR3  | breaks | a second check_in row for line 1 (primary key)                                                     | PASS
+ 23 | BR3  | breaks | B-990101 CHECKED_IN -> CONFIRMED                                                                   | PASS
+ 24 | BR3  | breaks | B-990101 CHECKED_IN -> CANCELLED                                                                   | PASS
+ 25 | BR4  | valid  | CAT1 price of P-990101 goes from 600.00 to 700.00                                                  | PASS
+ 26 | BR4  | state  | the lines of B-990101 still cost 600.00, its total is unchanged (1464.00)                          | PASS
+ 27 | BR4  | valid  | B-990109 holds PAR A-7 after the change                                                            | PASS
+ 28 | BR4  | state  | the new line costs the new price 700.00                                                            | PASS
+ 29 | BR4  | breaks | change the price of line 1 of B-990101 to 1.00 by hand                                             | PASS
+ 30 | BR4  | valid  | a line of B-990109 for VIP A-1 inserted with unit_price 1.00 (the price list wins)                 | PASS
+ 31 | BR4  | state  | the new line costs the VIP price 900.00, not 1.00                                                  | PASS
+ 32 | BR5  | breaks | a promo code that ends before it starts                                                            | PASS
+ 33 | BR5  | valid  | B-990105 holds PAR A-4 and redeems TEST990 (10 %, one use)                                         | PASS
+ 34 | BR5  | state  | total of B-990105 = (700.00 - 70.00 + 10.00) * 1.20 = 768.00, TEST990 has 0 uses left              | PASS
+ 35 | BR5  | breaks | B-990106 redeems TEST990, whose only use is taken                                                  | PASS
+ 36 | BR5  | breaks | B-990106 redeems OLD990, which ended yesterday                                                     | PASS
+ 37 | BR5  | breaks | B-990105 redeems a second code (TEST991)                                                           | PASS
+ 38 | BR5  | breaks | a promo code for the CHECKED_IN booking B-990101                                                   | PASS
+ 39 | BR6  | valid  | block PAR C-5 of P-990101, then unblock it                                                         | PASS
+ 40 | BR6  | breaks | change the current status of PAR C-5 directly                                                      | PASS
+ 41 | BR6  | breaks | SOLD seat PAR A-1 -> BLOCKED                                                                       | PASS
+ 42 | BR6  | breaks | a history row whose old_status is out of date (AVAILABLE, the seat is SOLD)                        | PASS
+ 43 | BR6  | breaks | rewrite a history row                                                                              | PASS
+ 44 | BR6  | breaks | delete a history row                                                                               | PASS
+ 45 | BR6  | state  | for every seat of P-990101: current status = latest history row; seats_remaining = AVAILABLE count | PASS
+ 46 | BR7  | valid  | B-990108 holds PAR A-5, A-6 (700.00 each, total 1704.00), pays and is confirmed                    | PASS
+ 47 | BR7  | breaks | move B-990108 to a performance of another event                                                    | PASS
+ 48 | BR7  | breaks | move B-990108 with a VIP seat for a CAT1 ticket                                                    | PASS
+ 49 | BR7  | breaks | move B-990108 with one new seat for two tickets                                                    | PASS
+ 50 | BR7  | breaks | move the HELD booking B-990109                                                                     | PASS
+ 51 | BR7  | valid  | move B-990108 to P-990102, PAR B-1, B-2                                                            | PASS
+ 52 | BR7  | state  | B-990108: new seats SOLD, old seats AVAILABLE, prices (700.00) and total (1704.00) unchanged       | PASS
+ 53 | BR8  | breaks | refund the CHECKED_IN booking B-990101                                                             | PASS
+ 54 | BR8  | valid  | cancel B-990108 (CONFIRMED); its seats are released                                                | PASS
+ 55 | BR8  | valid  | refund B-990108 in two parts: 1000.00 + 704.00 = 1704.00 paid                                      | PASS
+ 56 | BR8  | breaks | refund 0.01 more for B-990108                                                                      | PASS
+ 57 | BR8  | state  | B-990108: refunded = paid, seats PAR B-1, B-2 of P-990102 AVAILABLE                                | PASS
+ 58 | BR9  | state  | B-990101: 2 x 600.00 -> (1200.00 + 20.00) * 1.20 = 1464.00 = booking_total()                       | PASS
+ 59 | BR9  | valid  | B-990104 holds PAR A-8 (total 852.00) and pays in two parts, 500.00 + 352.00                       | PASS
+ 60 | BR9  | breaks | pay 0.01 more for B-990104                                                                         | PASS
+ 61 | BR9  | breaks | redeem TEST991 for the paid booking B-990104 (total would drop below the paid amount)              | PASS
+ 62 | BR9  | breaks | set the total of B-990104 by hand                                                                  | PASS
+ 63 | BR10 | breaks | delete venue ESK-01 (it has halls)                                                                 | PASS
+ 64 | BR10 | breaks | delete hall ESK01-H2 (it has performances)                                                         | PASS
+ 65 | BR10 | breaks | delete seat PAR A-1 (it has statuses and bookings)                                                 | PASS
+ 66 | BR10 | breaks | delete event E-029 (it has performances)                                                           | PASS
+ 67 | BR10 | breaks | delete the customer of the test bookings                                                           | PASS
+ 68 | BR10 | breaks | delete promo code TEST990 (it was redeemed)                                                        | PASS
+ 69 | BR10 | breaks | delete performance P-990101 (it has bookings)                                                      | PASS
+ 70 | BR10 | valid  | delete performance P-990103 (no bookings)                                                          | PASS
+ 71 | BR10 | state  | no price list, seat status or history row of P-990103 is left                                      | PASS
+ 72 | BR11 | state  | the CAT1 price change of P-990101 is logged: 600.00 -> 700.00, by this user, now                   | PASS
+ 73 | BR11 | valid  | ticket_admin raises the contract fee of the organizer of E-029 by 1000.00                          | PASS
+ 74 | BR11 | state  | the contract change is logged with old and new fee, changed_by = ticket_admin                      | PASS
+ 75 | BR11 | valid  | change only the phone of an organizer (not a contract term)                                        | PASS
+ 76 | BR11 | state  | the phone change is not logged                                                                     | PASS
+ 77 | BR11 | breaks | write an audit row by hand                                                                         | PASS
+ 78 | BR11 | breaks | delete the audit log                                                                               | PASS
+ 79 | BR12 | breaks | event_planner reads commission_rate                                                                | PASS
+ 80 | BR12 | breaks | auditor reads contract_fee                                                                         | PASS
+ 81 | BR12 | valid  | finance_officer reads commission_rate and contract_fee                                             | PASS
+ 82 | BR12 | valid  | event_planner reads organizers through v_organizer_directory                                       | PASS
+(82 rows)
+
+-- the message each breaking test was rejected with
+ n  |  br  |                                                                                     rejected_with                                                                                      
+----+------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  3 | BR1  | hold_seats, booking B-990102: seat PAR A-1 (seat 1913) of performance P-990101 is HELD, not AVAILABLE
+  4 | BR1  | hold_seats, booking B-990102: seat id(s) 1915 appear more than once in the seat list
+  5 | BR1  | performance_seat.status is derived data and cannot be changed directly (insert a seat_status_history row)
+  6 | BR1  | performance.seats_remaining is derived data and cannot be changed directly (maintained from seat_status_history)
+  7 | BR2  | confirm_booking, booking B-990102: the booking has no tickets and cannot be confirmed
+  9 | BR2  | confirm_booking, booking B-990103: the hold started at 2026-12-13 21:18:26.310152+03 and ran out at 2026-12-13 21:28:26.310152+03 (10 minutes); it can no longer be confirmed
+ 10 | BR2  | confirm_booking, booking B-990101: 0.00 TRY of 1464.00 TRY is paid; a booking is confirmed only when it is paid in full
+ 11 | BR2  | booking B-990102 has no lines and cannot be confirmed
+ 14 | BR3  | booking B-990102: hold started at 2026-12-13 21:29:26.310152+03 has not run out yet at 2026-12-13 21:29:26.310152+03
+ 17 | BR3  | booking B-990103 cannot move from EXPIRED to HELD
+ 18 | BR3  | check_in_ticket, booking B-990102 line 1: the booking is HELD; only CONFIRMED or CHECKED_IN bookings can be checked in
+ 21 | BR3  | check_in_ticket, booking B-990101 line 1: ticket for seat PAR A-1 (seat 1913) was already checked in at gate G1 at 2026-12-13 21:29:26.310152+03 by S-034
+ 22 | BR3  | duplicate key value violates unique constraint "check_in_pkey"
+ 23 | BR3  | booking B-990101 cannot move from CHECKED_IN to CONFIRMED
+ 24 | BR3  | booking B-990101 cannot move from CHECKED_IN to CANCELLED
+ 29 | BR4  | line 1 of booking B-990101: the price 600.00 TRY was fixed at booking time and cannot change to 1.00 TRY
+ 32 | BR5  | new row for relation "promo_code" violates check constraint "promo_code_period_ck"
+ 35 | BR5  | promo code TEST990 has been used 1 times; its limit is 1
+ 36 | BR5  | promo code OLD990 is valid from 2026-11-13 21:29:26.310152+03 to 2026-12-12 21:29:26.310152+03, not at 2026-12-13 21:29:26.310152+03
+ 37 | BR5  | duplicate key value violates unique constraint "promo_redemption_pkey"
+ 38 | BR5  | booking B-990101 is CHECKED_IN; a promo code can only be added to a HELD booking
+ 40 | BR6  | performance_seat.status is derived data and cannot be changed directly (insert a seat_status_history row)
+ 41 | BR6  | seat 1913 of performance 126: status change SOLD -> BLOCKED is not allowed
+ 42 | BR6  | seat 1913 of performance 126 is SOLD now, not AVAILABLE (status changed in the meantime)
+ 43 | BR6  | seat_status_history is insert-only: a row cannot be changed or deleted (insert a new history row instead)
+ 44 | BR6  | seat_status_history is insert-only: a row cannot be changed or deleted (insert a new history row instead)
+ 47 | BR7  | move_booking, booking B-990108: performance P-0117 is of event E-037, but the booking is for event E-029; a booking moves only within its event
+ 48 | BR7  | move_booking, booking B-990108: each new seat must be of the same category as the seat it replaces (line 2: old seat PAR A-6 (seat 1918) is CAT1, new seat VIP A-1 (seat 1997) is VIP)
+ 49 | BR7  | move_booking, booking B-990108: the booking has 2 tickets, but 1 new seats were given
+ 50 | BR7  | move_booking, booking B-990109: the booking is HELD; only a CONFIRMED booking can be moved
+ 53 | BR8  | booking B-990101 is CHECKED_IN; only CANCELLED bookings are refunded
+ 56 | BR8  | booking B-990108: refunds would be 1704.01 TRY (1704.00 already refunded + 0.01), more than the 1704.00 TRY paid
+ 60 | BR9  | booking B-990104: payments would be 852.01 TRY (852.00 already paid + 0.01), more than the total of 852.00 TRY
+ 61 | BR9  | booking B-990104: the new total 684.00 TRY would be less than the 852.00 TRY already paid
+ 62 | BR9  | booking.total_amount is derived data and cannot be changed directly (maintained from booking lines and promo code)
+ 63 | BR10 | update or delete on table "venue" violates foreign key constraint "hall_venue_id_fkey" on table "hall"
+ 64 | BR10 | update or delete on table "hall" violates foreign key constraint "section_hall_id_fkey" on table "section"
+ 65 | BR10 | update or delete on table "seat" violates foreign key constraint "booking_line_seat_id_fkey" on table "booking_line"
+ 66 | BR10 | update or delete on table "event" violates foreign key constraint "performance_event_id_fkey" on table "performance"
+ 67 | BR10 | update or delete on table "customer" violates foreign key constraint "booking_customer_id_fkey" on table "booking"
+ 68 | BR10 | update or delete on table "promo_code" violates foreign key constraint "promo_redemption_promo_code_id_fkey" on table "promo_redemption"
+ 69 | BR10 | update or delete on table "performance" violates foreign key constraint "booking_performance_id_fkey" on table "booking"
+ 77 | BR11 | audit_log rows are written only by the audit trigger (trigger 4), not inserted directly
+ 78 | BR11 | audit_log is insert-only: a row cannot be changed or deleted (the audit trail is kept forever)
+ 79 | BR12 | permission denied for table organizer
+ 80 | BR12 | permission denied for table organizer
+(46 rows)
+
+  br  | breaking_tests | valid_and_state_tests | passed 
+------+----------------+-----------------------+--------
+ BR1  |              4 |                     2 |      6
+ BR2  |              4 |                     3 |      7
+ BR3  |              7 |                     4 |     11
+ BR4  |              1 |                     6 |      7
+ BR5  |              5 |                     2 |      7
+ BR6  |              5 |                     2 |      7
+ BR7  |              4 |                     3 |      7
+ BR8  |              2 |                     3 |      5
+ BR9  |              3 |                     2 |      5
+ BR10 |              7 |                     2 |      9
+ BR11 |              2 |                     5 |      7
+ BR12 |              2 |                     2 |      4
+(12 rows)
+
+ALL 82 TESTS PASS (BR1-BR12, every rule broken at least once and used validly)
