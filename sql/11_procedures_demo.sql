@@ -18,6 +18,9 @@
 --   6. G1 a: hold_seats fails at its 3rd seat, after 2 seats were held
 --   7. G1 b: move_booking fails at its 2nd new seat, after the old seats were
 --      released and the 1st new seat was sold
+--   8. G1 c (issue #5): a booking attempt that redeems a promo code and then
+--      fails in hold_seats; the same start and end queries show that the
+--      seat map and the promo code's uses are unchanged
 --
 -- The calls that must fail run with ON_ERROR_ROLLBACK (psql puts a savepoint
 -- before each statement), so their real error message is printed and the
@@ -264,6 +267,85 @@ SELECT (SELECT performance_id FROM booking WHERE booking_id = :bk4) = :p1
    AND (SELECT last_value FROM seat_status_history_history_id_seq) - :last_history_id_before = 3 AS ok \gset
 \if :ok
 \echo 'G1 b: PASS - 2 old seats released and 1 new seat sold inside the call, nothing of it is left'
+\else
+  :fail
+\endif
+
+-- ---------------------------------------------------------------------------
+\echo '== 8. G1 c (issue #5): a failed booking with a promo code leaves the seat map'
+\echo '           of P-990001 and the uses of the promo code as they were'
+-- ---------------------------------------------------------------------------
+-- One booking attempt of B-990003 in one statement: redeem promo code DEMO990
+-- (3 uses), then hold PAR A-5, A-6 and C-1. C-1 is SOLD (B-990002), so the
+-- hold fails after A-5 and A-6 were held, and the redemption fails with it.
+-- The start and end queries below are the same; the end must equal the start.
+INSERT INTO promo_code (code, description, discount_pct, valid_from, valid_to, max_redemptions)
+VALUES ('DEMO990', 'demo code for G1 c', 10, now() - interval '1 day', now() + interval '1 day', 3);
+
+SELECT set_config('demo.a5', :'a5', true), set_config('demo.a6', :'a6', true),
+       set_config('demo.c1', :'c1', true) \gset
+
+\echo '-- start: the seats of the attempt in seat_map(P-990001)'
+SELECT seat_id, section_code, row_label, seat_number, status, price
+FROM seat_map(:p1) WHERE seat_id IN (:a5, :a6, :c1) ORDER BY seat_id;
+
+\echo '-- start: whole seat map of P-990001 (fingerprint of every seat, status and price) and promo DEMO990'
+SELECT count(*) AS seats,
+       count(*) FILTER (WHERE status = 'AVAILABLE') AS available,
+       count(*) FILTER (WHERE status = 'HELD') AS held,
+       count(*) FILTER (WHERE status = 'SOLD') AS sold,
+       md5(string_agg(seat_id || ':' || status || ':' || price, ',' ORDER BY seat_id)) AS seat_map_md5,
+       (SELECT promo_uses_left(promo_code_id) FROM promo_code WHERE code = 'DEMO990') AS demo990_uses_left,
+       (SELECT count(*) FROM promo_redemption pr JOIN promo_code pc USING (promo_code_id)
+        WHERE pc.code = 'DEMO990') AS demo990_redemptions
+FROM seat_map(:p1) \gset start_
+\echo '   seats' :start_seats ', available' :start_available ', held' :start_held ', sold' :start_sold
+\echo '   seat map md5' :start_seat_map_md5
+\echo '   DEMO990 uses left' :start_demo990_uses_left ', redemptions' :start_demo990_redemptions
+
+\echo '-- the failed attempt (expected notice, then error below)'
+\set ON_ERROR_STOP off
+DO $$
+DECLARE
+  v_bk  integer := (SELECT booking_id FROM booking WHERE booking_code = 'B-990003');
+  v_pc  integer := (SELECT promo_code_id FROM promo_code WHERE code = 'DEMO990');
+BEGIN
+  INSERT INTO promo_redemption (booking_id, promo_code_id) VALUES (v_bk, v_pc);
+  RAISE NOTICE 'inside the attempt: DEMO990 redeemed, uses left %', promo_uses_left(v_pc);
+  CALL hold_seats(v_bk, ARRAY[current_setting('demo.a5')::int, current_setting('demo.a6')::int,
+                              current_setting('demo.c1')::int]);
+END
+$$;
+\set ON_ERROR_STOP on
+\if :ERROR
+\else
+  :fail
+\endif
+
+\echo '-- end: the same queries'
+SELECT seat_id, section_code, row_label, seat_number, status, price
+FROM seat_map(:p1) WHERE seat_id IN (:a5, :a6, :c1) ORDER BY seat_id;
+
+SELECT count(*) AS seats,
+       count(*) FILTER (WHERE status = 'AVAILABLE') AS available,
+       count(*) FILTER (WHERE status = 'HELD') AS held,
+       count(*) FILTER (WHERE status = 'SOLD') AS sold,
+       md5(string_agg(seat_id || ':' || status || ':' || price, ',' ORDER BY seat_id)) AS seat_map_md5,
+       (SELECT promo_uses_left(promo_code_id) FROM promo_code WHERE code = 'DEMO990') AS demo990_uses_left,
+       (SELECT count(*) FROM promo_redemption pr JOIN promo_code pc USING (promo_code_id)
+        WHERE pc.code = 'DEMO990') AS demo990_redemptions
+FROM seat_map(:p1) \gset end_
+\echo '   seats' :end_seats ', available' :end_available ', held' :end_held ', sold' :end_sold
+\echo '   seat map md5' :end_seat_map_md5
+\echo '   DEMO990 uses left' :end_demo990_uses_left ', redemptions' :end_demo990_redemptions
+
+SELECT :'start_seat_map_md5' = :'end_seat_map_md5'
+   AND :start_available = :end_available AND :start_held = :end_held AND :start_sold = :end_sold
+   AND :start_demo990_uses_left = 3 AND :end_demo990_uses_left = 3
+   AND :end_demo990_redemptions = 0
+   AND (SELECT total_amount FROM booking WHERE booking_code = 'B-990003') = 0 AS ok \gset
+\if :ok
+\echo 'G1 c: PASS - seat map and promo uses at the end are the same as at the start'
 \else
   :fail
 \endif

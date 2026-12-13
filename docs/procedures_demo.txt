@@ -37,7 +37,7 @@ $ LC_ALL=C psql -X -q -v ON_ERROR_STOP=1 -d ticketing -f sql/11_procedures_demo.
 (1 row)
 
 -- the same ticket again, at gate G2: must be rejected (expected error below)
-psql:sql/11_procedures_demo.sql:138: ERROR:  check_in_ticket, booking B-990002 line 1: ticket for seat PAR C-1 (seat 1941) was already checked in at gate G1 at 2026-12-12 10:03:03.970384+03 by S-034
+psql:sql/11_procedures_demo.sql:141: ERROR:  check_in_ticket, booking B-990002 line 1: ticket for seat PAR C-1 (seat 1941) was already checked in at gate G1 at 2026-12-13 21:22:00.22904+03 by S-034
 CONTEXT:  PL/pgSQL function check_in_ticket(integer,integer,text,integer) line 81 at RAISE
 == 4. move B-990001 to P-990002 (tomorrow), PAR A-1, A-2 -> PAR B-1, B-2
  booking_code |  status   | performance_code |        seat         | unit_price | seat_status | total_amount 
@@ -55,7 +55,7 @@ CONTEXT:  PL/pgSQL function check_in_ticket(integer,integer,text,integer) line 8
 == 5. trigger 4: a price change and a contract-term change go to audit_log
  table_name | operation |                     row_key                      |                                                      old_data                                                      |                                                      new_data                                                      |    changed_by     
 ------------+-----------+--------------------------------------------------+--------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------+-------------------
- price_list | UPDATE    | {"category_code": "CAT1", "performance_id": 123} | {"price": 600.00, "category_code": "CAT1"}                                                                         | {"price": 650.00, "category_code": "CAT1"}                                                                         | musabalperenbasol
+ price_list | UPDATE    | {"category_code": "CAT1", "performance_id": 125} | {"price": 600.00, "category_code": "CAT1"}                                                                         | {"price": 650.00, "category_code": "CAT1"}                                                                         | musabalperenbasol
  organizer  | UPDATE    | {"organizer_id": 1}                              | {"contract_end": "2027-08-31", "contract_fee": 48000.00, "contract_start": "2025-09-01", "commission_rate": 12.50} | {"contract_end": "2027-08-31", "contract_fee": 48000.00, "contract_start": "2025-09-01", "commission_rate": 13.50} | musabalperenbasol
 (2 rows)
 
@@ -66,7 +66,7 @@ CONTEXT:  PL/pgSQL function check_in_ticket(integer,integer,text,integer) line 8
 
 == 6. G1 a: B-990003 holds PAR A-5, A-6, C-1; C-1 is SOLD (B-990002)
 -- expected error below
-psql:sql/11_procedures_demo.sql:196: ERROR:  hold_seats, booking B-990003: seat PAR C-1 (seat 1941) of performance P-990001 is SOLD, not AVAILABLE
+psql:sql/11_procedures_demo.sql:199: ERROR:  hold_seats, booking B-990003: seat PAR C-1 (seat 1941) of performance P-990001 is SOLD, not AVAILABLE
 CONTEXT:  PL/pgSQL function take_seat(text,integer,integer,seat_status,integer,text) line 13 at RAISE
 SQL statement "SELECT take_seat(v_ctx, p.performance_id, v_seat, 'HELD', b.booking_id, 'seat held')"
 PL/pgSQL function hold_seats(integer,integer[]) line 75 at PERFORM
@@ -79,7 +79,7 @@ G1 a: PASS - 2 seats were held inside the call, nothing of it is left
 == 7. G1 b: B-990004 (P-990001, PAR A-7, A-8, confirmed) moves to P-990002, PAR B-4, B-5;
            B-5 is HELD there by B-990005
 -- expected error below
-psql:sql/11_procedures_demo.sql:240: ERROR:  move_booking, booking B-990004: seat PAR B-5 (seat 1931) of performance P-990002 is HELD, not AVAILABLE
+psql:sql/11_procedures_demo.sql:243: ERROR:  move_booking, booking B-990004: seat PAR B-5 (seat 1931) of performance P-990002 is HELD, not AVAILABLE
 CONTEXT:  PL/pgSQL function take_seat(text,integer,integer,seat_status,integer,text) line 13 at RAISE
 SQL statement "SELECT take_seat(v_ctx, p_new.performance_id, v_seat, 'SOLD', b.booking_id,
                       'booking moved from ' || p_old.performance_code)"
@@ -90,5 +90,38 @@ PL/pgSQL function move_booking(integer,integer,integer[]) line 102 at PERFORM
 (1 row)
 
 G1 b: PASS - 2 old seats released and 1 new seat sold inside the call, nothing of it is left
-$ echo $?
-0
+== 8. G1 c (issue #5): a failed booking with a promo code leaves the seat map
+           of P-990001 and the uses of the promo code as they were
+-- start: the seats of the attempt in seat_map(P-990001)
+ seat_id | section_code | row_label | seat_number |  status   | price  
+---------+--------------+-----------+-------------+-----------+--------
+    1917 | PAR          | A         |           5 | AVAILABLE | 650.00
+    1918 | PAR          | A         |           6 | AVAILABLE | 650.00
+    1941 | PAR          | C         |           1 | SOLD      | 650.00
+(3 rows)
+
+-- start: whole seat map of P-990001 (fingerprint of every seat, status and price) and promo DEMO990
+   seats 138 , available 134 , held 0 , sold 4
+   seat map md5 7a35b7d0b014f1e9685d8e745dc57f80
+   DEMO990 uses left 3 , redemptions 0
+-- the failed attempt (expected notice, then error below)
+psql:sql/11_procedures_demo.sql:318: NOTICE:  inside the attempt: DEMO990 redeemed, uses left 2
+psql:sql/11_procedures_demo.sql:318: ERROR:  hold_seats, booking B-990003: seat PAR C-1 (seat 1941) of performance P-990001 is SOLD, not AVAILABLE
+CONTEXT:  PL/pgSQL function take_seat(text,integer,integer,seat_status,integer,text) line 13 at RAISE
+SQL statement "SELECT take_seat(v_ctx, p.performance_id, v_seat, 'HELD', b.booking_id, 'seat held')"
+PL/pgSQL function hold_seats(integer,integer[]) line 75 at PERFORM
+SQL statement "CALL hold_seats(v_bk, ARRAY[current_setting('demo.a5')::int, current_setting('demo.a6')::int,
+                              current_setting('demo.c1')::int])"
+PL/pgSQL function inline_code_block line 8 at CALL
+-- end: the same queries
+ seat_id | section_code | row_label | seat_number |  status   | price  
+---------+--------------+-----------+-------------+-----------+--------
+    1917 | PAR          | A         |           5 | AVAILABLE | 650.00
+    1918 | PAR          | A         |           6 | AVAILABLE | 650.00
+    1941 | PAR          | C         |           1 | SOLD      | 650.00
+(3 rows)
+
+   seats 138 , available 134 , held 0 , sold 4
+   seat map md5 7a35b7d0b014f1e9685d8e745dc57f80
+   DEMO990 uses left 3 , redemptions 0
+G1 c: PASS - seat map and promo uses at the end are the same as at the start
