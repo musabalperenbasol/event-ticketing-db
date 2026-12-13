@@ -6,6 +6,7 @@
 --   v_booking_balance      total, paid, refunded and outstanding per booking
 --   v_organizer_directory  organizers WITHOUT the confidential contract terms (BR12)
 --   v_box_office_staff     updatable view WITH CHECK OPTION (box-office clerks only)
+--   v_audit_log            audit log WITHOUT the values of the confidential contract terms (BR11, BR12)
 --
 -- The views are created before the seed; they hold no data of their own.
 -- The rejected update through v_box_office_staff is shown by
@@ -209,3 +210,29 @@ ALTER VIEW v_box_office_staff ALTER COLUMN job SET DEFAULT 'BOX_OFFICE_CLERK';
 
 COMMENT ON VIEW v_box_office_staff IS
   'Box-office clerks; updatable, WITH CHECK OPTION keeps every row a BOX_OFFICE_CLERK.';
+
+-- ---------------------------------------------------------------------------
+-- v_audit_log (BR11, BR12)
+-- The audit log for the auditor role. The auditor must see every change, but
+-- the values of commission_rate and contract_fee may only be read by finance
+-- officers and administrators (BR12). So the view drops those two keys from
+-- old_data / new_data and lists in changed_columns which audited columns
+-- changed: a change of a contract term stays visible, its value does not.
+-- ---------------------------------------------------------------------------
+CREATE VIEW v_audit_log AS
+SELECT a.audit_id,
+       a.table_name,
+       a.operation,
+       a.row_key,
+       a.old_data - ARRAY['commission_rate', 'contract_fee'] AS old_data,
+       a.new_data - ARRAY['commission_rate', 'contract_fee'] AS new_data,
+       ARRAY(SELECT k
+             FROM jsonb_object_keys(coalesce(a.new_data, a.old_data)) k
+             WHERE a.old_data -> k IS DISTINCT FROM a.new_data -> k
+             ORDER BY k) AS changed_columns,
+       a.changed_by,
+       a.changed_at
+FROM audit_log a;
+
+COMMENT ON VIEW v_audit_log IS
+  'Audit log with the values of commission_rate and contract_fee removed (BR12); changed_columns names what changed.';
