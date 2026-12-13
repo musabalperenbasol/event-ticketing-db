@@ -340,9 +340,9 @@ CREATE TRIGGER booking_status_seats
 --   be in the hall of the booking's performance; unit_price is always taken
 --   from the price list of that performance for the seat's category (a value
 --   given by the caller is ignored); line_no is numbered if left empty.
--- BEFORE UPDATE: booking and line number never change and unit_price stays
---   the price paid at booking time (BR4); a new seat must again be in the
---   hall of the booking's performance.
+-- BEFORE UPDATE: booking and line number never change; unit_price stays the
+--   price paid at booking time (BR4), so a change of it is rejected; a new
+--   seat must again be in the hall of the booking's performance.
 -- AFTER INSERT/UPDATE/DELETE on booking_line and promo_redemption: the stored
 --   booking.total_amount is recomputed with booking_total().
 -- ---------------------------------------------------------------------------
@@ -368,7 +368,11 @@ BEGIN
         OLD.line_no, b.booking_code
         USING ERRCODE = 'check_violation';
     END IF;
-    NEW.unit_price := OLD.unit_price;          -- BR4: price stays as booked
+    IF NEW.unit_price IS DISTINCT FROM OLD.unit_price THEN   -- BR4: price stays as booked
+      RAISE EXCEPTION 'line % of booking %: the price % TRY was fixed at booking time and cannot change to % TRY',
+        OLD.line_no, b.booking_code, OLD.unit_price, NEW.unit_price
+        USING ERRCODE = 'check_violation';
+    END IF;
   ELSIF b.status <> 'HELD' THEN
     RAISE EXCEPTION 'booking % is %; lines can only be added while it is HELD',
       b.booking_code, b.status
