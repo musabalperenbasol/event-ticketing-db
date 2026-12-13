@@ -231,7 +231,7 @@ CREATE TRIGGER seat_status_change
 --     HELD | CONFIRMED -> CANCELLED
 --   and a confirmation (BR2) needs at least one line, must happen within
 --   10 minutes of hold_started_at, and every line's seat must be HELD by this
---   booking right now.
+--   booking right now; CHECKED_IN needs a check_in row of the booking.
 -- AFTER UPDATE OF status: the seats follow the booking
 --     CONFIRMED          -> every line's seat HELD -> SOLD
 --     EXPIRED/CANCELLED  -> every seat held or sold for it -> AVAILABLE
@@ -288,6 +288,15 @@ BEGIN
         NEW.booking_code, bad_seat
         USING ERRCODE = 'check_violation';
     END IF;
+  END IF;
+
+  -- CHECKED_IN is the result of the first check-in (check_in_ticket inserts
+  -- the check_in row first), never a status set by hand.
+  IF NEW.status = 'CHECKED_IN'
+     AND NOT EXISTS (SELECT 1 FROM check_in WHERE booking_id = NEW.booking_id) THEN
+    RAISE EXCEPTION 'booking % has no checked-in ticket; it becomes CHECKED_IN only by its first check-in',
+      NEW.booking_code
+      USING ERRCODE = 'check_violation';
   END IF;
 
   IF NEW.status = 'EXPIRED' AND NEW.closed_at < NEW.hold_started_at + interval '10 minutes' THEN

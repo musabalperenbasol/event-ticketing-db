@@ -259,6 +259,9 @@ SELECT t_breaks('BR3', 'B-990103 EXPIRED -> HELD',
 SELECT t_breaks('BR3', 'check in a ticket of HELD booking B-990102',
   format($q$CALL check_in_ticket(%s, 1, 'G1', %s)$q$, :bk2, :door),
   'only CONFIRMED or CHECKED_IN bookings');
+SELECT t_breaks('BR3', 'box_office_clerk sets B-990101 CHECKED_IN by hand, without a check-in',
+  format($q$UPDATE booking SET status = 'CHECKED_IN' WHERE booking_id = %s$q$, :bk1),
+  'becomes CHECKED_IN only by its first check-in', 'box_office_clerk');
 SELECT t_valid('BR3', 'check in line 1 of B-990101 at G1',
   format($q$CALL check_in_ticket(%s, 1, 'G1', %s)$q$, :bk1, :door));
 SELECT t_state('BR3', 'the first check-in moved B-990101 to CHECKED_IN',

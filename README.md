@@ -36,7 +36,7 @@ Term project, Project 03 — PostgreSQL Database Project. Individual work.
 | Trigger 4 (audit of prices and contract terms, BR11); triggers 5–7 (payments BR9, refunds BR8, promo redemptions BR5) | [sql/03_triggers.sql](sql/03_triggers.sql) |
 | Demo of the procedures and G1 (a failure in the middle leaves no partial change; with a promo code, seat map and promo uses unchanged: lecturer issue #5), run by the build | [sql/11_procedures_demo.sql](sql/11_procedures_demo.sql), output [docs/procedures_demo.txt](docs/procedures_demo.txt) |
 | Insert-only seat history and audit log (triggers, also for the table owner) | [sql/03_triggers.sql](sql/03_triggers.sql) |
-| Tests of BR1–BR12: 82 tests, every rule broken at least once and used validly, run by the build | [sql/20_tests.sql](sql/20_tests.sql), output [docs/tests_output.txt](docs/tests_output.txt) |
+| Tests of BR1–BR12: 83 tests, every rule broken at least once and used validly, run by the build | [sql/20_tests.sql](sql/20_tests.sql), output [docs/tests_output.txt](docs/tests_output.txt) |
 | Security: 7 NOLOGIN roles, 2 login users, nothing for PUBLIC, column privileges on contract terms (BR12), SECURITY DEFINER procedures and trigger functions with `search_path = ticket, pg_temp` | [sql/05_security.sql](sql/05_security.sql), view `v_audit_log` in [sql/04_views.sql](sql/04_views.sql) |
 | Security tests: allowed and denied actions per role with `SET ROLE` (49 checks) and the privilege matrix | [sql/21_security_tests.sql](sql/21_security_tests.sql), output [docs/security_tests.txt](docs/security_tests.txt) |
 
