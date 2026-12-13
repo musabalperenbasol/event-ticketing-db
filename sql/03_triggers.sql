@@ -8,7 +8,8 @@
 --   trigger 6  refunds: only for cancelled bookings, never more than paid (BR8)
 --   trigger 7  promo redemption: validity period, max_redemptions, copied discount (BR5)
 --   guards     the derived columns (current seat status, seats_remaining,
---              total_amount) can only be changed by these triggers
+--              total_amount) can only be changed by these triggers;
+--              seat_status_history and audit_log are insert-only
 --
 -- The seed (06_seed.sql) runs after this file, so all sample data goes
 -- through these rules.
@@ -697,3 +698,47 @@ $$;
 CREATE TRIGGER promo_redemption_check
   BEFORE INSERT ON promo_redemption
   FOR EACH ROW EXECUTE FUNCTION trg_promo_redemption_check();
+
+-- ---------------------------------------------------------------------------
+-- Insert-only tables: seat_status_history (BR6) and audit_log (BR11)
+--
+-- Revoking UPDATE and DELETE (05_security.sql) does not bind the table owner,
+-- so these triggers also refuse the changes for every user:
+--   * no UPDATE of a history or audit row, ever;
+--   * a history row is deleted only by the ON DELETE CASCADE of its
+--     performance (BR10): the referential action is itself a trigger, so the
+--     depth is then 2 or more; a DELETE statement on the table is refused;
+--   * an audit row is never deleted, and is inserted only by trigger 4
+--     (pg_trigger_depth() >= 2), so nobody can write a forged audit row.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION trg_insert_only()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF TG_TABLE_NAME = 'audit_log' AND pg_trigger_depth() < 2 THEN
+      RAISE EXCEPTION 'audit_log rows are written only by the audit trigger (trigger 4), not inserted directly'
+        USING ERRCODE = 'integrity_constraint_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'DELETE' AND TG_TABLE_NAME = 'seat_status_history' AND pg_trigger_depth() >= 2 THEN
+    RETURN OLD;                                -- cascade from a deleted performance (BR10)
+  END IF;
+
+  RAISE EXCEPTION '% is insert-only: a row cannot be changed or deleted (%)', TG_TABLE_NAME,
+    CASE TG_TABLE_NAME WHEN 'seat_status_history' THEN 'insert a new history row instead'
+                       ELSE 'the audit trail is kept forever' END
+    USING ERRCODE = 'integrity_constraint_violation';
+END;
+$$;
+
+CREATE TRIGGER seat_status_history_insert_only
+  BEFORE UPDATE OR DELETE ON seat_status_history
+  FOR EACH ROW EXECUTE FUNCTION trg_insert_only();
+
+CREATE TRIGGER audit_log_insert_only
+  BEFORE INSERT OR UPDATE OR DELETE ON audit_log
+  FOR EACH ROW EXECUTE FUNCTION trg_insert_only();
