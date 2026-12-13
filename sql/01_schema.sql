@@ -21,6 +21,23 @@ CREATE SCHEMA ticket;
 SET search_path = ticket;
 
 -- ---------------------------------------------------------------------------
+-- app_user(): the user a change is recorded for (seat history, audit log,
+-- door staff of a check-in).
+-- The procedures and trigger functions run as SECURITY DEFINER (05_security),
+-- and inside them current_user is the owner of the function, not the person
+-- who called it. The role the session acts as is still known: the role set by
+-- SET ROLE, or else the login user (session_user).
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION app_user()
+RETURNS text
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT CASE WHEN current_setting('role') = 'none' THEN session_user::text
+              ELSE current_setting('role') END;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- Types and domains
 -- ---------------------------------------------------------------------------
 
@@ -305,7 +322,7 @@ CREATE TABLE seat_status_history (
   new_status      seat_status NOT NULL,
   booking_id      integer     REFERENCES booking ON DELETE RESTRICT,  -- booking that caused the change
   changed_at      timestamptz NOT NULL DEFAULT now(),
-  changed_by      text        NOT NULL DEFAULT current_user,
+  changed_by      text        NOT NULL DEFAULT app_user(),
   reason          text,
   FOREIGN KEY (performance_id, seat_id)
     REFERENCES performance_seat ON DELETE CASCADE,
@@ -411,7 +428,7 @@ CREATE TABLE audit_log (
   row_key     jsonb   NOT NULL,                                 -- e.g. {"organizer_id": 3}
   old_data    jsonb,
   new_data    jsonb,
-  changed_by  text    NOT NULL DEFAULT current_user,
+  changed_by  text    NOT NULL DEFAULT app_user(),
   changed_at  timestamptz NOT NULL DEFAULT now(),
   CHECK ((operation = 'INSERT') = (old_data IS NULL)),
   CHECK ((operation = 'DELETE') = (new_data IS NULL))

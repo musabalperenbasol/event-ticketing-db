@@ -1241,6 +1241,14 @@ FROM (VALUES
 JOIN staff b ON b.staff_no = x.supervisor_no
 WHERE s.staff_no = x.staff_no;
 
+-- Staff members with a login (05_security.sql)
+UPDATE staff s SET db_user = x.db_user
+FROM (VALUES
+  ('S-033', 'demo_box_office'),
+  ('S-034', 'demo_door')
+) AS x (staff_no, db_user)
+WHERE s.staff_no = x.staff_no;
+
 -- Bookings, simulated by data/generate_seed.py up to 2026-12-10 12:00.
 -- Promo codes (BR5)
 INSERT INTO promo_code (code, description, discount_pct, valid_from, valid_to, max_redemptions, created_by)

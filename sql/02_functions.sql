@@ -390,7 +390,7 @@ COMMENT ON PROCEDURE confirm_booking(integer) IS
 --   * the booking is CONFIRMED or CHECKED_IN and has this line;
 --   * the door staff member is DOOR_STAFF at the venue of the performance.
 --     Without door_staff_id, the staff member linked to the login
---     (staff.db_user = session_user) is used;
+--     (staff.db_user = app_user(), the login or the role set by SET ROLE) is used;
 --   * the gate looks like G1, G2, ...;
 --   * doors open 3 hours before the start; no check-in after the end;
 --   * a ticket is checked in at most once: the check_in primary key decides,
@@ -434,10 +434,10 @@ BEGIN
   SELECT venue_id INTO v_venue FROM hall WHERE hall_id = p.hall_id;
 
   IF p_door_staff_id IS NULL THEN
-    SELECT * INTO st FROM staff WHERE db_user = session_user;
+    SELECT * INTO st FROM staff WHERE db_user = app_user();
     IF NOT FOUND THEN
       RAISE EXCEPTION '%: no door staff given, and login % is not linked to a staff member (staff.db_user)',
-        v_ctx, session_user
+        v_ctx, app_user()
         USING ERRCODE = 'invalid_parameter_value';
     END IF;
   ELSE

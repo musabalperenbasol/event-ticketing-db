@@ -484,8 +484,9 @@ CREATE TRIGGER promo_redemption_total_del
 --
 -- AFTER UPDATE OR DELETE on price_list and on organizer: one audit_log row
 -- per changed row with the key of the row, the old and new values of the
--- audited columns as jsonb, current_user and now(). An UPDATE that does not
--- change an audited column (e.g. only an organizer's phone) is not logged.
+-- audited columns as jsonb, the user (app_user(), see 01_schema.sql) and
+-- now(). An UPDATE that does not change an audited column (e.g. only an
+-- organizer's phone) is not logged.
 -- A new price-list row or organizer is not a change of a price or of a
 -- contract and is not logged either.
 --   TG_ARGV[0] = key columns, TG_ARGV[1] = audited columns (comma-separated)
@@ -514,7 +515,7 @@ BEGIN
   END IF;
 
   INSERT INTO audit_log (table_name, operation, row_key, old_data, new_data, changed_by, changed_at)
-  SELECT TG_TABLE_NAME, TG_OP, jsonb_object_agg(c, row_j -> c), old_j, new_j, current_user, now()
+  SELECT TG_TABLE_NAME, TG_OP, jsonb_object_agg(c, row_j -> c), old_j, new_j, app_user(), now()
   FROM unnest(key_cols) c;
   RETURN NULL;
 END;

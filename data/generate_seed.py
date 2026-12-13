@@ -1061,6 +1061,15 @@ def main():
       "\n) AS x (staff_no, supervisor_no)\n"
       "JOIN staff b ON b.staff_no = x.supervisor_no\n"
       "WHERE s.staff_no = x.staff_no;\n\n")
+    # The two demo login users of 05_security.sql work at ESK-01 (the venue of
+    # the procedures demo); check_in_ticket finds the door staff by db_user.
+    logins = [(r[0], "demo_box_office" if r[5] == "BOX_OFFICE_CLERK" else "demo_door")
+              for r in staff if r[6] == "ESK-01" and r[5] in ("BOX_OFFICE_CLERK", "DOOR_STAFF")]
+    w("-- Staff members with a login (05_security.sql)\n")
+    w("UPDATE staff s SET db_user = x.db_user\n"
+      "FROM (VALUES\n" + values(logins) +
+      "\n) AS x (staff_no, db_user)\n"
+      "WHERE s.staff_no = x.staff_no;\n\n")
 
     w(booking_sql(bookings, steps))
 
