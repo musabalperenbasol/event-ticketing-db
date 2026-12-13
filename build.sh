@@ -11,7 +11,8 @@
 # updatable view v_box_office_staff rejects, and sql/11_procedures_demo.sql
 # runs the functions, procedures and the audit trigger, including the G1
 # failures in the middle of a procedure; sql/20_tests.sql tests BR1-BR12
-# (breaking and valid operations). All three roll everything back.
+# (breaking and valid operations) and sql/21_security_tests.sql the allowed
+# and denied actions of every role. All four roll everything back.
 # Performance data (perf/generate_perf_data.sql) is NOT part of the build.
 
 set -euo pipefail
@@ -34,6 +35,7 @@ FILES=(
   sql/09_view_check_option.sql
   sql/11_procedures_demo.sql
   sql/20_tests.sql
+  sql/21_security_tests.sql
 )
 
 SECONDS=0

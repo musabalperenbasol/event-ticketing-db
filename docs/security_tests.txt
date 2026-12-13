@@ -1,0 +1,123 @@
+$ LC_ALL=C psql -X -q -v ON_ERROR_STOP=1 -d ticketing -f sql/21_security_tests.sql
+== Security tests (SET ROLE)
+ n  |       role        |  kind   |                                action                                | outcome 
+----+-------------------+---------+----------------------------------------------------------------------+---------
+  1 | ticket_admin      | allowed | rename a venue                                                       | PASS
+  2 | ticket_admin      | allowed | read the contract terms (BR12)                                       | PASS
+  3 | ticket_admin      | denied  | rewrite the seat history (insert-only, BR6)                          | PASS
+  4 | ticket_admin      | denied  | delete the audit log (BR11)                                          | PASS
+  5 | box_office_clerk  | allowed | register a walk-in customer                                          | PASS
+  6 | box_office_clerk  | allowed | create booking B-990201 at the box office                            | PASS
+  7 | box_office_clerk  | allowed | see the seat map (seat_map)                                          | PASS
+  8 | box_office_clerk  | allowed | hold PAR A-1, A-2 with hold_seats                                    | PASS
+  9 | box_office_clerk  | allowed | take a cash payment of the total                                     | PASS
+ 10 | box_office_clerk  | allowed | confirm the booking with confirm_booking                             | PASS
+ 11 | box_office_clerk  | denied  | write a seat status directly (only through the procedures)           | PASS
+ 12 | box_office_clerk  | denied  | call the helper take_seat, which skips the checks                    | PASS
+ 13 | box_office_clerk  | denied  | set a booking total by hand                                          | PASS
+ 14 | box_office_clerk  | denied  | check a ticket in (door staff only)                                  | PASS
+ 15 | box_office_clerk  | denied  | read the contract terms (BR12)                                       | PASS
+ 16 | box_office_clerk  | denied  | record a refund (finance only)                                       | PASS
+ 17 | box_office_clerk  | state   | the seat history of the sale names the role, not the function owner  | PASS
+ 18 | door_staff        | allowed | see who is booked for P-990201 (names and seats)                     | PASS
+ 19 | door_staff        | denied  | read the e-mail addresses of customers                               | PASS
+ 20 | door_staff        | denied  | hold seats (box office only)                                         | PASS
+ 21 | door_staff        | denied  | insert a check-in row directly (only check_in_ticket)                | PASS
+ 22 | event_planner     | allowed | change the CAT2 price of P-990201                                    | PASS
+ 23 | event_planner     | allowed | block seat PAR C-9 of P-990201                                       | PASS
+ 24 | event_planner     | state   | the price change is in the audit log as event_planner (BR11)         | PASS
+ 25 | event_planner     | denied  | hold a seat for a booking through the history (booking_id column)    | PASS
+ 26 | event_planner     | denied  | set seats_remaining by hand                                          | PASS
+ 27 | event_planner     | denied  | read payments                                                        | PASS
+ 28 | event_planner     | denied  | read the contract terms (BR12)                                       | PASS
+ 29 | finance_officer   | allowed | read the contract terms (BR12)                                       | PASS
+ 30 | finance_officer   | allowed | read booking balances and the full audit log                         | PASS
+ 31 | finance_officer   | allowed | refund 1.00 TRY of a cancelled booking                               | PASS
+ 32 | finance_officer   | denied  | change a payment                                                     | PASS
+ 33 | finance_officer   | denied  | change a contract term (administrator only)                          | PASS
+ 34 | finance_officer   | denied  | create a promo code                                                  | PASS
+ 35 | marketing_officer | allowed | create promo code MKT990                                             | PASS
+ 36 | marketing_officer | allowed | read monthly sales and promo uses                                    | PASS
+ 37 | marketing_officer | denied  | read customers                                                       | PASS
+ 38 | marketing_officer | denied  | read the contract terms (BR12)                                       | PASS
+ 39 | auditor           | allowed | read bookings, payments and the seat history                         | PASS
+ 40 | auditor           | allowed | read organizers without the contract terms (column privileges)       | PASS
+ 41 | auditor           | allowed | read the audit log through v_audit_log                               | PASS
+ 42 | auditor           | denied  | read the contract fee (BR12)                                         | PASS
+ 43 | auditor           | denied  | read the audit log table (it holds contract-term values)             | PASS
+ 44 | auditor           | denied  | change a booking (read only)                                         | PASS
+ 45 | demo_door         | allowed | check in line 1 of B-990201 at G2, without naming the door staff     | PASS
+ 46 | demo_door         | state   | the check-in is recorded for staff S-034 (staff.db_user = demo_door) | PASS
+ 47 | demo_door         | denied  | read payments                                                        | PASS
+ 48 | demo_box_office   | allowed | see the seat map                                                     | PASS
+ 49 | demo_box_office   | denied  | read the contract terms (BR12)                                       | PASS
+(49 rows)
+
+-- the message each denied action got
+ n  |       role        |                   denied_with                   
+----+-------------------+-------------------------------------------------
+  3 | ticket_admin      | permission denied for table seat_status_history
+  4 | ticket_admin      | permission denied for table audit_log
+ 11 | box_office_clerk  | permission denied for table seat_status_history
+ 12 | box_office_clerk  | permission denied for function take_seat
+ 13 | box_office_clerk  | permission denied for table booking
+ 14 | box_office_clerk  | permission denied for procedure check_in_ticket
+ 15 | box_office_clerk  | permission denied for table organizer
+ 16 | box_office_clerk  | permission denied for table refund
+ 19 | door_staff        | permission denied for table customer
+ 20 | door_staff        | permission denied for procedure hold_seats
+ 21 | door_staff        | permission denied for table check_in
+ 25 | event_planner     | permission denied for table seat_status_history
+ 26 | event_planner     | permission denied for table performance
+ 27 | event_planner     | permission denied for table payment
+ 28 | event_planner     | permission denied for table organizer
+ 32 | finance_officer   | permission denied for table payment
+ 33 | finance_officer   | permission denied for table organizer
+ 34 | finance_officer   | permission denied for table promo_code
+ 37 | marketing_officer | permission denied for table customer
+ 38 | marketing_officer | permission denied for table organizer
+ 42 | auditor           | permission denied for table organizer
+ 43 | auditor           | permission denied for table audit_log
+ 44 | auditor           | permission denied for table booking
+ 47 | demo_door         | permission denied for table payment
+ 49 | demo_box_office   | permission denied for table organizer
+(25 rows)
+
+ALL 49 SECURITY TESTS PASS (each of the 7 roles and 2 login users: allowed and denied actions)
+== Privilege matrix (S I U D; lower case = some columns only)
+         table         | admin | clerk | door | planner | finance | marketing | auditor 
+-----------------------+-------+-------+------+---------+---------+-----------+---------
+ audit_log             | SI--  | ----  | ---- | ----    | S---    | ----      | ----
+ booking               | SIUD  | Siu-  | s--- | ----    | S---    | ----      | S---
+ booking_line          | SIUD  | S---  | s--- | ----    | S---    | ----      | S---
+ check_in              | SIUD  | ----  | S--- | ----    | ----    | ----      | S---
+ concert               | SIUD  | S---  | ---- | SIUD    | S---    | S---      | S---
+ customer              | SIUD  | Siu-  | s--- | ----    | S---    | ----      | S---
+ event                 | SIUD  | S---  | S--- | SIUD    | S---    | S---      | S---
+ film_screening        | SIUD  | S---  | ---- | SIUD    | S---    | S---      | S---
+ hall                  | SIUD  | S---  | S--- | S---    | S---    | S---      | S---
+ organizer             | SIUD  | ----  | ---- | ----    | S---    | ----      | s---
+ payment               | SIUD  | Si--  | ---- | ----    | S---    | ----      | S---
+ performance           | SIUD  | S---  | S--- | SiuD    | S---    | S---      | S---
+ performance_seat      | SIUD  | S---  | ---- | S---    | ----    | ----      | S---
+ price_list            | SIUD  | S---  | ---- | SIUD    | S---    | S---      | S---
+ promo_code            | SIUD  | S---  | ---- | ----    | S---    | SIUD      | S---
+ promo_redemption      | SIUD  | Si--  | ---- | ----    | S---    | S---      | S---
+ refund                | SIUD  | ----  | ---- | ----    | Si--    | ----      | S---
+ seat                  | SIUD  | S---  | S--- | S---    | S---    | S---      | S---
+ seat_status_history   | SI--  | ----  | ---- | Si--    | ----    | ----      | S---
+ section               | SIUD  | S---  | S--- | S---    | S---    | S---      | S---
+ staff                 | SIUD  | s---  | s--- | s---    | ----    | ----      | S---
+ theatre_play          | SIUD  | S---  | ---- | SIUD    | S---    | S---      | S---
+ ticket_category       | SIUD  | S---  | ---- | S---    | S---    | S---      | S---
+ usher_assignment      | SIUD  | ----  | ---- | SIUD    | ----    | ----      | S---
+ venue                 | SIUD  | S---  | S--- | S---    | S---    | S---      | S---
+ v_audit_log           | SIUD  | ----  | ---- | ----    | S---    | ----      | S---
+ v_booking_balance     | SIUD  | S---  | ---- | ----    | S---    | ----      | S---
+ v_box_office_staff    | SIUD  | ----  | ---- | ----    | ----    | ----      | S---
+ v_monthly_sales       | SIUD  | ----  | ---- | ----    | S---    | S---      | S---
+ v_open_bookings       | SIUD  | S---  | ---- | ----    | ----    | ----      | S---
+ v_organizer_directory | SIUD  | S---  | S--- | S---    | S---    | S---      | S---
+ v_seat_availability   | SIUD  | S---  | ---- | S---    | ----    | S---      | S---
+(32 rows)
+
