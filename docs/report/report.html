@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ladin Tickets - Event Ticketing Database - Report</title>
+<style>
+  @page { size: A4; margin: 15mm 15mm 16mm 15mm; }
+  html { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 9.4pt; line-height: 1.38; color: #1a1a1a; }
+  body { margin: 0; }
+  h1 { font-size: 15pt; margin: 0 0 2mm; padding-bottom: 1.5mm; border-bottom: 1.5px solid #1f4e79; color: #1f4e79; break-after: avoid; }
+  h2 { font-size: 11.5pt; margin: 5mm 0 1.5mm; color: #1f4e79; break-after: avoid; }
+  h3 { font-size: 10pt; margin: 3.5mm 0 1mm; break-after: avoid; }
+  p { margin: 0 0 2mm; }
+  ul, ol { margin: 0 0 2mm; padding-left: 5mm; }
+  li { margin-bottom: 0.6mm; }
+  table { border-collapse: collapse; width: 100%; margin: 1mm 0 3mm; font-size: 8.2pt; break-inside: auto; }
+  tr { break-inside: avoid; }
+  th, td { border: 0.6px solid #9aa7b5; padding: 1mm 1.4mm; vertical-align: top; text-align: left; }
+  th { background: #e3ebf4; font-weight: 600; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  code, .mono { font-family: Menlo, "SF Mono", Consolas, monospace; font-size: 7.8pt; }
+  pre { font-family: Menlo, "SF Mono", Consolas, monospace; font-size: 7.3pt; line-height: 1.3; background: #f4f6f8; border: 0.6px solid #ccd5df; padding: 1.5mm 2mm; margin: 1mm 0 3mm; white-space: pre-wrap; break-inside: avoid; }
+  .title { text-align: center; margin-top: 30mm; }
+  .title .big { font-size: 22pt; font-weight: 700; color: #1f4e79; margin-bottom: 3mm; }
+  .title .sub { font-size: 13pt; margin-bottom: 14mm; }
+  .title table { width: 70%; margin: 0 auto; font-size: 9.5pt; }
+  .page { break-before: page; }
+  .note { color: #444; font-size: 8.4pt; }
+  .tl td { font-family: Menlo, "SF Mono", Consolas, monospace; font-size: 7.2pt; }
+  .tl td:first-child { width: 9mm; font-family: inherit; font-size: 8pt; white-space: nowrap; }
+  .tl td.ok { background: #eef7ee; } .tl td.bad { background: #fbeceb; } .tl td.wait { background: #fff6e0; }
+  .tl th:nth-child(2), .tl th:nth-child(3) { width: 47%; }
+  .er { width: 100%; max-height: 245mm; object-fit: contain; display: block; margin: 2mm auto; }
+  .toc { columns: 2; font-size: 9pt; } .toc li { margin: 0; }
+  .small { font-size: 8pt; }
+  .tag { display: inline-block; padding: 0 1.2mm; border-radius: 1mm; background: #e3ebf4; font-size: 7.6pt; }
+</style>
+</head>
+<body>
+
+<!-- ======================================================================= -->
+<div class="title">
+  <div class="big">Ladin Tickets — Event Ticketing Database</div>
+  <div class="sub">Project 03: A PostgreSQL Database for a Real-Life Scenario<br>Scenario S4 — Event Ticketing (schema <code>ticket</code>) — Final report</div>
+  <table>
+    <tr><th>Author</th><td>Musab Alperen Başol (individual work)</td></tr>
+    <tr><th>Repository</th><td>github.com/musabalperenbasol/event-ticketing-db (tag <code>v1.0</code>)</td></tr>
+    <tr><th>DBMS</th><td>PostgreSQL 17 (works with 16)</td></tr>
+    <tr><th>Build</th><td><code>./build.sh</code> — whole database from empty in about 4 s</td></tr>
+    <tr><th>Date</th><td>December 2026</td></tr>
+  </table>
+  <div style="margin-top:14mm; text-align:left; width:70%; margin-left:auto; margin-right:auto">
+  <ol class="toc">
+    <li>Requirements and assumptions</li>
+    <li>ER diagram</li>
+    <li>ER → relational mapping</li>
+    <li>Normalization (Part B)</li>
+    <li>Business-rule enforcement</li>
+    <li>Design decisions</li>
+    <li>Sample data</li>
+    <li>Query results summary</li>
+    <li>Functions, procedures, triggers, G1</li>
+    <li>Indexes and EXPLAIN analysis</li>
+    <li>Concurrency experiments (G2)</li>
+    <li>Security and privilege matrix</li>
+    <li>Tests and reproducibility</li>
+    <li>Known limitations</li>
+    <li>Use of AI tools</li>
+  </ol>
+  </div>
+</div>
+
+<!-- ======================================================================= -->
+<div class="page"></div>
+<h1>1. Requirements and assumptions</h1>
+<p>Ladin Tickets sells tickets for concerts, theatre plays and film screenings at its own and partner venues in six Turkish cities, online and at box offices. The database stores venues with halls, sections and seats; organizers and their (confidential) contracts; events of three kinds and their performances with price lists; the current status and full history of every seat of every performance; customers, bookings with their lines, promo codes, payments, refunds and check-ins; staff with their supervisor hierarchy and usher assignments; and an audit log. The full document is <code>docs/requirements.md</code>.</p>
+<table>
+  <tr><th style="width:22%">Actor (database role)</th><th>Main tasks</th></tr>
+  <tr><td>Customer (online)</td><td>browses the seat map, holds seats for 10 minutes, confirms, pays, uses a promo code, cancels</td></tr>
+  <tr><td>Box-office clerk (<code>box_office_clerk</code>)</td><td>registers walk-in customers, holds seats, takes payment (also cash), confirms, cancels, moves a booking to another performance</td></tr>
+  <tr><td>Door staff (<code>door_staff</code>)</td><td>checks tickets in at a gate, once per ticket, only at the own venue; sees who is booked</td></tr>
+  <tr><td>Event planner (<code>event_planner</code>)</td><td>events, performances, price lists, blocked seats, usher assignments</td></tr>
+  <tr><td>Finance officer (<code>finance_officer</code>)</td><td>reads contract terms, payments, booking balances, records refunds</td></tr>
+  <tr><td>Marketing officer (<code>marketing_officer</code>)</td><td>promo codes, sales trends</td></tr>
+  <tr><td>Administrator (<code>ticket_admin</code>), auditor (<code>auditor</code>)</td><td>full access to master data and staff; read everything, change nothing</td></tr>
+</table>
+<p><b>Assumptions added to the scenario.</b> (1) Every booking has a customer record; a walk-in customer is registered by the clerk; <code>clerk_id</code> is empty for online bookings (CHECK ties it to the channel). (2) A booking is for exactly one performance and exists before its first line. (3) Halls have ≥ 1 section, sections ≥ 1 seat. (4) Seats (section + row + number) and booking lines (booking + line number) are weak entities. (5) The current status of a seat is stored per performance. (6) Gift vouchers are only a payment method; money in TRY, VAT 20 %, service fee 10.00 TRY per ticket. (7) Event kinds are disjoint and total. (8) Staff without a venue work at the head office; the top manager has no supervisor. (9) Contract terms are columns of <code>organizer</code>. (10) Check-in is per ticket, with gate and door staff; doors open 3 hours before the start.</p>
+
+<h2>Business rules (BR1–BR12)</h2>
+<table class="small">
+<tr><th>#</th><th>Rule</th></tr>
+<tr><td>BR1</td><td>One current status per seat and performance; a seat is never held or sold twice; <code>seats_remaining</code> never negative.</td></tr>
+<tr><td>BR2</td><td>Confirm only with ≥ 1 line, within 10 minutes of the hold, every seat HELD by this booking; confirmation makes the seats SOLD.</td></tr>
+<tr><td>BR3</td><td>HELD → CONFIRMED → CHECKED_IN; EXPIRED only from HELD after the hold; CANCELLED from HELD or CONFIRMED (seats released); a ticket is checked in once; the first check-in sets CHECKED_IN.</td></tr>
+<tr><td>BR4</td><td>A line keeps the price of booking time; price-list changes never change existing bookings.</td></tr>
+<tr><td>BR5</td><td>A promo code only inside its validity period, at most <code>max_redemptions</code> times (counted over rows); one code per booking.</td></tr>
+<tr><td>BR6</td><td>Every seat status change is a history row; current status = latest history row; <code>seats_remaining</code> = number of AVAILABLE seats.</td></tr>
+<tr><td>BR7</td><td>Moving a confirmed booking to another performance of the same event: same category, all or nothing, prices unchanged.</td></tr>
+<tr><td>BR8</td><td>Partial refunds; total refunded ≤ total paid.</td></tr>
+<tr><td>BR9</td><td>Total = (Σ line prices − discount + 10.00 TRY fee per ticket) × 1.20; payments never exceed the total.</td></tr>
+<tr><td>BR10</td><td>Referenced master data cannot be deleted; deleting a performance without bookings deletes its price list, seat statuses and history.</td></tr>
+<tr><td>BR11</td><td>Price-list and contract-term changes are logged with old value, new value, user and time.</td></tr>
+<tr><td>BR12</td><td>Only finance officers and administrators read commission rate and contract fee.</td></tr>
+</table>
+
+<!-- ======================================================================= -->
+<div class="page"></div>
+<h1>2. ER diagram (v2)</h1>
+<p class="note">The diagram is generated from the built schema (<code>docs/make_er_dot.py</code> reads the catalog: columns, PK, FK, UNIQUE), so its attributes match <code>sql/01_schema.sql</code> exactly; full size in <code>docs/ER.pdf</code>. Notation: (min,max) next to an entity = number of related rows of that entity; double border = weak entity; thick double line = identifying relationship; orange diamond = M:N relationship with attributes; <i>d</i> = disjoint specialization. Changes from v1: <code>promo_redemption</code> is keyed by <code>booking_id</code> (no surrogate) and stores <code>discount_pct</code>; new relationships booking–performance_seat (holds/bought), booking–seat_status_history (caused), staff–promo_code, staff–payment, staff–refund.</p>
+<img class="er" src="../ER.png" alt="ER diagram v2">
+
+<!-- ======================================================================= -->
+<div class="page"></div>
+<h1>3. ER → relational mapping (B1)</h1>
+<table>
+<tr><th style="width:24%">ER construct</th><th>Rule applied</th><th style="width:34%">Example</th></tr>
+<tr><td>Strong entity</td><td>one table; surrogate PK <code>integer GENERATED ALWAYS AS IDENTITY</code>; natural identifier kept as UNIQUE NOT NULL with a format CHECK</td><td><code>event(event_id PK, event_code UK ~ '^E-[0-9]{3,5}$')</code></td></tr>
+<tr><td>1:N</td><td>FK on the N side; total participation → NOT NULL, partial → NULL</td><td><code>booking.clerk_id</code> NULL = online</td></tr>
+<tr><td>1:1</td><td>FK that is also the PK (or UNIQUE) of the dependent side</td><td><code>promo_redemption(booking_id PK FK)</code>, <code>check_in(booking_id, line_no) PK FK</code></td></tr>
+<tr><td>Weak entity</td><td>owner key + partial key = PK; identifying FK NOT NULL</td><td><code>seat(section_id, row_label, seat_number)</code>, <code>booking_line(booking_id, line_no)</code></td></tr>
+<tr><td>M:N with attributes</td><td>own table, PK = both keys, attributes as columns</td><td><code>price_list(performance_id, category_code, price)</code>, <code>performance_seat</code>, <code>usher_assignment</code></td></tr>
+<tr><td>Recursive</td><td>FK to the same table, nullable, ON DELETE SET NULL, CHECK no self-supervision</td><td><code>staff.supervisor_id → staff</code></td></tr>
+<tr><td>Specialization (disjoint, total)</td><td>supertype + one table per subtype with PK = FK; disjointness by FK <code>(event_id, kind) → event(event_id, kind)</code> and a fixed <code>kind</code> column</td><td><code>concert</code>, <code>theatre_play</code>, <code>film_screening</code></td></tr>
+<tr><td>Derived attributes</td><td>stored on purpose (read on every screen), written only by triggers, guarded against direct writes</td><td><code>performance.seats_remaining</code>, <code>booking.total_amount</code></td></tr>
+</table>
+<p><b>Referential actions (BR10).</b> RESTRICT for all master data (venue, hall, section, seat, category, organizer, event, customer, promo code, staff) and for performance → booking; CASCADE from performance to price list, current seat status (→ history) and usher assignments, from event to its subtype row and from booking to its lines (blocked anyway once payments, refunds, redemptions or check-ins exist); SET NULL for the supervisor. ON UPDATE stays NO ACTION: keys are identities or fixed codes. All 25 tables have a PK; every candidate key has a UNIQUE constraint (also case-insensitive e-mail via unique expression indexes on <code>lower(email)</code>).</p>
+<p><b>Controlled redundancy for declarative rules.</b> <code>performance_seat</code> repeats <code>performance_id</code> next to <code>held_by_booking_id</code> so that the composite FK <code>(held_by_booking_id, performance_id) → booking(booking_id, performance_id)</code> guarantees a seat is held only by a booking of the same performance; <code>usher_assignment</code> carries <code>hall_id</code> and a fixed <code>job</code> so that composite FKs force the section into the performance's hall and the staff member to be an usher. Both are 3NF/1NF by choice and cannot drift, because the FKs check the pairs (details in <code>docs/mapping.md</code>).</p>
+
+<h1 style="margin-top:6mm">4. Normalization (Part B)</h1>
+<h3>B2 — legacy export <code>legacy_sales</code></h3>
+<p><b>1NF:</b> <code>seats</code> holds a list (<code>PAR-C12, PAR-C13</code>) → one row per seat in an atomic <code>seat_code</code>. <b>Key:</b> <code>order_no</code> and <code>seat_code</code> appear on no right side, and {order_no, seat_code}<sup>+</sup> contains all 16 attributes (F1, F7, then F2–F6), so (order_no, seat_code) is the only candidate key. <b>2NF:</b> F1 is a partial dependency → <code>order_header</code> / <code>order_line</code>. <b>3NF:</b> transitive F2–F6 → <code>customer</code>, <code>hall</code>, <code>event</code>, <code>performance</code>, <code>category</code>, <code>orders</code>, <code>order_line</code>. <b>BCNF:</b> every determinant is the key of its table, so the 3NF result is already BCNF. <b>Lossless:</b> every split shares a key of one side; checked with <code>EXCEPT ALL</code> in both directions on sample rows (0/0 rows; a negative case with one changed value fails with "1 lost, 1 spurious", lecturer issue #2). <b>Dependency-preserving:</b> each of F1–F7 lies inside one table. <b>Extra question:</b> <code>category_code → list_price</code> no longer holds because prices belong to (performance, category) in <code>price_list</code>; <code>paid_price</code> (<code>booking_line.unit_price</code>) must still be stored because BR4 fixes the price at booking time and BR5/BR9 compute totals, payments and refunds from what was really charged.</p>
+<h3>B3 — 3NF but not BCNF: <code>usher_assignment(performance_code, section_code, usher_id)</code></h3>
+<p>FDs G1: (performance, section) → usher; G2: usher → section. Keys K1 = (performance, section), K2 = (performance, usher); all attributes prime. G2 has a non-superkey left side but a prime right side → 3NF, not BCNF. Decomposition <code>usher_section(usher_id PK, section_code)</code> + <code>usher_performance(performance_code, usher_id)</code> is lossless (usher_id is a key) but loses G1. Decision in the schema: keep one table with PK (performance, staff), UNIQUE (performance, section) and composite FKs (see §3), so all rules stay declarative.</p>
+<h3>B4 — own tables</h3>
+<p><code>booking_line</code>: FDs (booking, line_no) → seat, unit_price and (booking, seat) → line_no; both left sides are candidate keys → BCNF. A first draft stored <code>category_code</code> on the line; <code>seat_id → category_code</code> would have violated BCNF, so it was removed. <code>customer</code> (keys id, lower(email), phone), <code>payment</code> (only key payment_id: a booking has several payments), <code>price_list</code> and <code>promo_redemption</code> (discount copied at redemption time, like unit_price) are BCNF.</p>
+
+<!-- ======================================================================= -->
+<div class="page"></div>
+<h1>5. Business-rule enforcement</h1>
+<table class="small">
+<tr><th style="width:6%">BR</th><th>Key / constraint</th><th>Trigger</th><th>Procedure / function</th><th style="width:15%">Privilege</th></tr>
+<tr><td>BR1</td><td>PK (performance_id, seat_id) on <code>performance_seat</code>; CHECK seats_remaining ≥ 0; CHECK holder ⇔ HELD/SOLD</td><td>1: locks the seat row (FOR UPDATE), allows only legal transitions; guard: current status and seats_remaining derived only</td><td><code>hold_seats</code> (lock in seat_id order)</td><td>no direct write of seat statuses</td></tr>
+<tr><td>BR2</td><td>CHECK status ⇔ timestamps</td><td>2: ≥ 1 line, within 10 min, all seats HELD by it; AFTER: seats SOLD</td><td><code>confirm_booking</code> (also: paid in full)</td><td>clerk only</td></tr>
+<tr><td>BR3</td><td>enum <code>booking_status</code>; PK (booking_id, line_no) on <code>check_in</code></td><td>2: allowed transitions, EXPIRED only after 10 min, CHECKED_IN only with a check_in row; releases seats</td><td><code>check_in_ticket</code> (door staff, own venue, doors open, savepoint names the first check-in)</td><td>check_in only through the procedure</td></tr>
+<tr><td>BR4</td><td><code>unit_price</code> NOT NULL</td><td>3: price from the price list on insert; a change is rejected</td><td>—</td><td>—</td></tr>
+<tr><td>BR5</td><td>CHECK valid_from &lt; valid_to, max &gt; 0; PK booking_id on redemption</td><td>7: locks the code row, validity, count &lt; max, copies discount</td><td><code>promo_uses_left</code></td><td>marketing creates codes</td></tr>
+<tr><td>BR6</td><td>FK history → current status</td><td>1 (status = latest row); insert-only trigger on history</td><td><code>seat_map</code></td><td>INSERT only, by the procedures</td></tr>
+<tr><td>BR7</td><td>FK same-performance holder</td><td>1, 2, 3</td><td><code>move_booking</code> (all or nothing)</td><td>clerk</td></tr>
+<tr><td>BR8</td><td>positive amount domain</td><td>6: only cancelled bookings, Σ refunds ≤ Σ payments</td><td>—</td><td>finance only</td></tr>
+<tr><td>BR9</td><td>NUMERIC(12,2) domains</td><td>3 keeps <code>total_amount</code>; 5: Σ payments ≤ total</td><td><code>booking_total</code></td><td>total not writable</td></tr>
+<tr><td>BR10</td><td>FK ON DELETE RESTRICT / CASCADE</td><td>performance hall fixed once a seat map exists</td><td>—</td><td>DELETE granted narrowly</td></tr>
+<tr><td>BR11</td><td>—</td><td>4: jsonb old/new, acting user (<code>app_user()</code>), time; audit log insert-only</td><td>—</td><td>auditor reads <code>v_audit_log</code></td></tr>
+<tr><td>BR12</td><td>—</td><td>—</td><td>view <code>v_organizer_directory</code></td><td>column privileges: only finance and admin read the two columns</td></tr>
+</table>
+
+<!-- ======================================================================= -->
+<h1 style="margin-top:6mm">6. Design decisions</h1>
+<ul>
+<li><b>History drives the current state.</b> A seat status changes only by inserting a <code>seat_status_history</code> row; trigger 1 updates <code>performance_seat</code> and <code>seats_remaining</code> in the same statement. So BR6 cannot be broken by forgetting a step, and the sample data itself went through the rules (the seed replays every booking step in time order).</li>
+<li><b>Stored balances, guarded.</b> <code>seats_remaining</code> and <code>total_amount</code> are stored for fast reads, but a guard trigger (<code>pg_trigger_depth()</code>) rejects any direct write, even by the owner; <code>sql/08_checks.sql</code> recomputes them on every build.</li>
+<li><b>Fixed lock order.</b> Every routine that locks several seats locks them in <code>seat_id</code> order (hold, confirm, release, move), which removes the deadlock of G2.3 by design.</li>
+<li><b>Counting rows, locking the parent.</b> Promo uses are counted from redemption rows (no counter column); trigger 7 locks the promo-code row first, so concurrent redemptions are serialized even under READ COMMITTED (G2.4).</li>
+<li><b>Subtype tables</b> for the event specialization (mandatory, kind-specific attributes as NOT NULL; one join when details are needed).</li>
+<li><b>Procedures are the only write path</b> for seat statuses and check-ins; they are <code>SECURITY DEFINER</code> with <code>SET search_path = ticket, pg_temp</code>, owned by <code>ticket_admin</code>, and record the acting login through <code>app_user()</code>.</li>
+<li><b>Clear errors.</b> Every rejection names the objects and numbers, e.g. <span class="mono">hold_seats, booking B-990003: seat PAR C-1 (seat 1941) of performance P-990001 is SOLD, not AVAILABLE</span>.</li>
+</ul>
+
+<h1 style="margin-top:6mm">7. Sample data</h1>
+<p>Generated by <code>data/generate_seed.py</code> (fixed random seed) into <code>sql/06_seed.sql</code>; covers 1 Jan – 31 Dec 2026 with seasonality (busier spring and December), real Turkish names, cities and prices. Everything is inserted through the triggers.</p>
+<table class="small">
+<tr><th>Data</th><th class="num">Rows</th><th class="num">Minimum</th><th>Data</th><th class="num">Rows</th><th class="num">Minimum</th></tr>
+<tr><td>venues (6 cities) / halls / seats</td><td class="num">6 / 12 / 3,052</td><td class="num">6 / 12 / 2,500</td><td>bookings / lines</td><td class="num">1,375 / 3,465</td><td class="num">400 / 1,200</td></tr>
+<tr><td>categories / organizers</td><td class="num">4 / 10</td><td class="num">4 / 10</td><td>payments / refunds</td><td class="num">1,313 / 85</td><td class="num">350 / 30</td></tr>
+<tr><td>events (3 kinds) / performances</td><td class="num">40 / 120</td><td class="num">40 / 120</td><td>promo codes / redemptions</td><td class="num">12 / 206</td><td class="num">10 / 80</td></tr>
+<tr><td>customers (11 cities) / staff</td><td class="num">300 / 35</td><td class="num">300 / 30</td><td>check-ins / usher assignments</td><td class="num">2,482 / 190</td><td class="num">600 / 150</td></tr>
+<tr><td>seat status history</td><td class="num">39,242</td><td class="num">—</td><td>performances ≥ 90 % sold</td><td class="num">4</td><td class="num">3</td></tr>
+</table>
+<p><b>Performance data</b> (<code>perf/generate_perf_data.sql</code>, not in the build, ≈ 1 min): the archived 2025 season — 600 performances, 34,626 bookings, 94,928 lines and <b>342,456 extra history rows</b> (381,698 in total), also through all triggers; the 22 consistency checks still pass on it.</p>
+
+<!-- ======================================================================= -->
+<div class="page"></div>
+<h1>8. Query results summary</h1>
+<p>All queries are single <code>SELECT</code>s in <code>sql/10_queries.sql</code>, each with its question and expected row count. A "sale" is a CONFIRMED or CHECKED_IN booking; time windows end at the last activity in the data, not at <code>now()</code>, so the results are stable.</p>
+<table class="small">
+<tr><th>#</th><th>Question (short)</th><th>Main technique</th><th class="num">Rows</th></tr>
+<tr><td>1</td><td>events: performances, tickets sold, revenue</td><td>LEFT JOINs, GROUP BY, scalar subquery</td><td class="num">40</td></tr>
+<tr><td>2</td><td>performances below 10 % remaining seats</td><td>join to capacity</td><td class="num">4</td></tr>
+<tr><td>3a/3b</td><td>customers never with a confirmed booking</td><td>LEFT JOIN … IS NULL / NOT EXISTS</td><td class="num">55 / 55</td></tr>
+<tr><td>4</td><td>net sales per month 2026</td><td>CTE, date_trunc, lines − discount</td><td class="num">12</td></tr>
+<tr><td>5</td><td>top 3 events per city</td><td>window function (rank)</td><td class="num">18</td></tr>
+<tr><td>6</td><td>clerks above the average</td><td>HAVING with subquery</td><td class="num">2</td></tr>
+<tr><td>7</td><td>events without sales in the last 90 days</td><td>NOT EXISTS, CTE</td><td class="num">19</td></tr>
+<tr><td>8</td><td>stored total ≠ computed total</td><td>consistency check</td><td class="num">0</td></tr>
+<tr><td>9</td><td>December performances short of ushers</td><td>two aggregates compared</td><td class="num">9</td></tr>
+<tr><td>10</td><td>cheapest price vs premiere price</td><td>DISTINCT ON (premiere)</td><td class="num">160</td></tr>
+<tr><td>11</td><td>staff with supervisor and venue headcount</td><td>self-join</td><td class="num">35</td></tr>
+<tr><td>12</td><td>promo codes &gt; 80 % used</td><td>aggregate over rows</td><td class="num">1</td></tr>
+<tr><td>13</td><td>days booked in advance per kind and quarter</td><td>GROUP BY two dimensions</td><td class="num">12</td></tr>
+<tr><td>14</td><td>ushers assigned to every section of a hall</td><td>relational division (NOT EXISTS … NOT EXISTS)</td><td class="num">1</td></tr>
+<tr><td>15</td><td>cities with customers but no venue / with both</td><td>EXCEPT, INTERSECT</td><td class="num">11</td></tr>
+<tr><td>16</td><td>revenue per venue and hall with totals</td><td>ROLLUP, grouping()</td><td class="num">19</td></tr>
+<tr><td>17</td><td>share sold in the last 7 days before the show</td><td>FILTER, per month</td><td class="num">12</td></tr>
+<tr><td>18</td><td>ABC classification of events</td><td>running share (window)</td><td class="num">40</td></tr>
+<tr><td>19</td><td>seat history of P-0006 with running availability</td><td>window SUM over time</td><td class="num">146</td></tr>
+<tr><td>20</td><td>late check-ins with customer's late count</td><td>count(*) OVER (PARTITION BY)</td><td class="num">235</td></tr>
+</table>
+<p class="note">Cross-checks: the grand total of query 16 (2,611,830.00 TRY) equals the revenue column of query 1; the last row of query 19 equals the stored <code>seats_remaining</code> (134); query 8 returns 0 rows.</p>
+
+<!-- ======================================================================= -->
+<h1 style="margin-top:6mm">9. Functions, procedures, triggers and atomicity (G1)</h1>
+<table class="small">
+<tr><th style="width:28%">Object</th><th>Purpose</th></tr>
+<tr><td><code>booking_total(booking_id)</code></td><td>BR9 formula from lines, discount, fee and VAT</td></tr>
+<tr><td><code>seat_map(performance_id)</code></td><td>table function: seat label, section, category, price, status</td></tr>
+<tr><td><code>promo_uses_left(promo_code_id)</code></td><td>max_redemptions − redemption rows</td></tr>
+<tr><td><code>hold_seats(booking_id, seat_ids)</code></td><td>checks booking, hold time, hall, prices, duplicates; locks seats in seat_id order; HELD rows + lines</td></tr>
+<tr><td><code>confirm_booking(booking_id)</code></td><td>BR2 + fully paid; seats SOLD</td></tr>
+<tr><td><code>check_in_ticket(booking_id, line_no, gate [, door_staff_id])</code></td><td>BR3; nested <code>BEGIN … EXCEPTION</code> (savepoint) turns a duplicate-key error into a message naming the first check-in</td></tr>
+<tr><td><code>move_booking(booking_id, new_performance_id, new_seat_ids)</code></td><td>BR7: release old seats, move, sell new seats, same category, prices kept; all or nothing</td></tr>
+<tr><td>Triggers 1–7 + guards</td><td>1 seat status, 2 booking status, 3 line price and total, 4 audit, 5 payments, 6 refunds, 7 promo redemption; derived-column guards; insert-only history and audit log</td></tr>
+</table>
+<p><b>G1 (shown in <code>sql/11_procedures_demo.sql</code>, run by the build).</b> (a) <code>hold_seats</code> for PAR A-5, A-6, C-1 where C-1 is already SOLD: the first two seats were held inside the call (2 history ids were consumed), but the error rolled the whole call back — 0 rows of it remain. (b) <code>move_booking</code> fails on the last new seat after 2 old seats were released and 1 new seat sold: afterwards the booking, its lines and all seats are exactly as before. (c) A failed booking with a promo code: the md5 of the whole seat map and the promo uses are identical before and after (lecturer issue #5). A procedure call is one statement, so PostgreSQL's statement atomicity (A of ACID) undoes every change of the failed call.</p>
+
+<!-- ======================================================================= -->
+<div class="page"></div>
+<h1>10. Indexes and EXPLAIN analysis</h1>
+<p>Run on the performance data (381,698 history rows, 36,001 bookings, 184,548 current seat statuses): <code>psql -v explain=1 -f sql/07_indexes.sql</code>. Each experiment drops its index, runs <b>ANALYZE</b>, executes the query once (warm cache) and records <code>EXPLAIN (ANALYZE, BUFFERS)</code>, then creates the index, runs ANALYZE again and records the plan after. Full output: <code>docs/explain_output.txt</code>. The build only creates the indexes.</p>
+<table class="small">
+<tr><th>Exp.</th><th>Query</th><th>Index (kind)</th><th>Plan before → after</th><th class="num">Buffers</th><th class="num">Time (ms)</th></tr>
+<tr><td>E1</td><td>Query 7: events without sales in 90 days</td><td><code>performance(event_id)</code> (FK used by joins), then <code>booking(performance_id, confirmed_at) WHERE status IN ('CONFIRMED','CHECKED_IN')</code> (partial + composite)</td><td>correlated subplan: Seq Scan on booking ×19 + Memoize → Bitmap Index Scan on performance_event_id_ix + Hash Join → Nested Loop with <b>Index Only Scan</b> on booking_sale_ix (45 rows per performance)</td><td class="num">69,476 → 28,815 → 4,550</td><td class="num">97.1 → 54.4 → 11.1</td></tr>
+<tr><td>E2</td><td>Query 19: seat history of P-0006</td><td><code>seat_status_history(performance_id, changed_at, history_id)</code> (composite)</td><td>Parallel Seq Scan of 381,698 rows (146 kept) → Bitmap Index Scan (146 rows) + small Sort; seat joined by Hash Join</td><td class="num">6,734 → 52</td><td class="num">8.9 → 0.30</td></tr>
+<tr><td>E3</td><td>seats held/sold for booking B-215000 (trigger 2, move_booking)</td><td><code>performance_seat(held_by_booking_id)</code> (FK used by joins)</td><td>Hash Join over a Seq Scan of 184,548 rows → Nested Loop: Index Scan on booking_code, then <b>Index Scan</b> on the FK (3 rows)</td><td class="num">3,374 → 32</td><td class="num">8.49 → 0.11</td></tr>
+<tr><td>E4</td><td>seat changes of one day (14 Jun 2025)</td><td><code>((changed_at AT TIME ZONE 'Europe/Istanbul')::date)</code> (expression)</td><td>Parallel Seq Scan, expression computed for every row → Bitmap Index Scan (1,116 rows, 20 heap blocks)</td><td class="num">6,217 → 24</td><td class="num">21.9 → 0.22</td></tr>
+</table>
+<p><b>Reading the plans.</b> <i>E1:</i> before, the planner had no way to find "the bookings of the performances of one event" other than scanning <code>booking</code>; it did so once per event (loops=19) for the <code>max(confirmed_at)</code> subquery. The FK index lets it find the 17–18 performances of an event with a Bitmap Index Scan, but the bookings were still scanned (Hash Join). The composite partial index makes the inner side an Index Only Scan: <code>performance_id</code> first because the join supplies it by equality, <code>confirmed_at</code> second so the max and the 90-day range are read from the same entries, and the predicate leaves out the 12 % of bookings that are not sales (smaller index; the query's <code>status IN (…)</code> implies the index predicate, so the planner may use it). <i>E2:</i> equality column first, then the time order of the query; for only 146 rows the planner prefers a Bitmap scan and sorts them itself, which is cheaper than an ordered Index Scan here — the gain is that 99.96 % of the table is no longer read. <i>E3:</i> a classic missing FK index: without it every expiry or cancellation scans all current seat statuses; generating the 2025 data without it took 31 s for the 4,321 expiries. <i>E4:</i> the day of a <code>timestamptz</code> depends on the time zone; with a fixed zone the expression is IMMUTABLE and can be indexed, and the query must use exactly the same expression.</p>
+<h3>E5 — an index that is available but not used</h3>
+<p>The seat changes of the whole 2025 season (<code>WHERE performance_id &gt;= first 2025 performance</code>): <code>history_performance_time_ix</code> starts with <code>performance_id</code>, but the condition matches <b>89.7 %</b> of the rows (342,456 of 381,698). With the ANALYZE histogram the planner estimates 341,718 rows and keeps the <b>Parallel Seq Scan</b> (12.4 ms, 6,143 buffers). Forcing the index proves it right: with <code>enable_seqscan = off</code> a Bitmap Heap Scan takes 16.5 ms (it must read the index and still almost every page), and with bitmap scans also off an Index Scan takes 20.1 ms and touches 75,379 buffers (one visit per row in index order). When most rows qualify, one sequential pass over all pages is cheaper than random access through an index. A second case: <code>changed_at::date = '2025-06-14'</code> does not use <code>history_day_ix</code>, because that cast depends on the session time zone (only STABLE) and is not the indexed expression → Seq Scan, 9.6 ms.</p>
+
+<!-- ======================================================================= -->
+<div class="page"></div>
+<h1>11. Concurrency experiments (G2)</h1>
+<p>Each experiment uses two real <code>psql</code> sessions (<code>concurrency/g2_N_session_a.sql</code> / <code>_b.sql</code>). <code>concurrency/run_experiment.sh N</code> builds a separate database <code>ticketing_lab</code>, loads <code>g2_setup.sql</code> (performance P-990901, 20 HELD bookings, promo codes with one use left) and starts both sessions together; every step waits for a fixed time after the common start T0, so the interleaving is the same on every run. The real output is in <code>concurrency/output/</code>; below, t is seconds after T0. Parts that must show the anomaly write <code>seats_remaining</code> / promo redemptions directly, as a naive application would; the schema forbids that (guard trigger, trigger 7), so those parts switch triggers off with <code>SET session_replication_role = replica</code>. Default isolation is READ COMMITTED.</p>
+
+<h3>G2.1 Lost update (two box offices take 2 seats each from seats_remaining = 100)</h3>
+<table class="tl">
+<tr><th>t</th><th>Session A</th><th>Session B</th></tr>
+<tr><td>1.0</td><td>BEGIN; SELECT seats_remaining → <b>100</b></td><td></td></tr>
+<tr><td>1.5</td><td></td><td>BEGIN; SELECT seats_remaining → <b>100</b></td></tr>
+<tr><td>2.0</td><td>UPDATE … = 100 − 2; COMMIT</td><td></td></tr>
+<tr><td>3.0</td><td></td><td>UPDATE … = 100 − 2; COMMIT (no wait: A already committed)</td></tr>
+<tr><td>4.0</td><td class="bad">SELECT → <b>98</b> (must be 96: B overwrote A's update)</td><td></td></tr>
+<tr><th colspan="3">Fix 1: SELECT … FOR UPDATE (reset to 100)</th></tr>
+<tr><td>6.0</td><td>BEGIN; SELECT … FOR UPDATE → 100 (row locked)</td><td></td></tr>
+<tr><td>6.5</td><td></td><td class="wait">BEGIN; SELECT … FOR UPDATE … waits</td></tr>
+<tr><td>7.0</td><td>UPDATE … = 98; COMMIT</td><td class="wait">returns at t=7.0 → <b>98</b></td></tr>
+<tr><td>8.0 / 9.0</td><td class="ok">SELECT → <b>96</b></td><td>UPDATE … = 98 − 2; COMMIT</td></tr>
+<tr><th colspan="3">Fix 2: one atomic UPDATE … WHERE seats_remaining &gt;= 2 (reset to 3)</th></tr>
+<tr><td>11.0</td><td>BEGIN; UPDATE … SET seats_remaining = seats_remaining − 2 WHERE … AND seats_remaining &gt;= 2 RETURNING → 1</td><td></td></tr>
+<tr><td>11.5</td><td></td><td class="wait">BEGIN; same UPDATE … waits for A's row lock</td></tr>
+<tr><td>12.0</td><td>COMMIT</td><td class="ok">re-checks the WHERE on the new row (1 &lt; 2): <b>UPDATE 0</b> — no overselling</td></tr>
+<tr><td>14.0</td><td class="ok">SELECT → <b>1</b></td><td>COMMIT</td></tr>
+</table>
+<p>Part 4 (triggers on, real schema): A and B each insert a HELD history row for another seat; trigger 1 does <code>seats_remaining = seats_remaining − 1</code> on the performance row, so B waits from t=17 until A's COMMIT at t=18; the result is 138 → 136 = number of AVAILABLE seats. <b>ACID:</b> the lost update is an <b>isolation</b> anomaly that breaks <b>consistency</b> (BR1/BR6: seats_remaining ≠ available seats). READ COMMITTED allows it; the fixes are explicit row locks or a single read-modify-write statement; REPEATABLE READ also prevents it (G2.2).</p>
+
+<h3>G2.2 The same under REPEATABLE READ</h3>
+<table class="tl">
+<tr><th>t</th><th>Session A</th><th>Session B</th></tr>
+<tr><td>1.0</td><td>BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT → 100</td><td></td></tr>
+<tr><td>1.5</td><td></td><td>BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT → 100 (snapshot)</td></tr>
+<tr><td>2.0</td><td>UPDATE … = 98; COMMIT</td><td></td></tr>
+<tr><td>3.0</td><td></td><td>SELECT → still 100 (snapshot);<br>UPDATE … = 98 → <span class="bad">ERROR: could not serialize access due to concurrent update</span>; ROLLBACK</td></tr>
+<tr><td>4.0</td><td></td><td>retry: BEGIN RR; SELECT → 98; UPDATE … = 96; COMMIT</td></tr>
+<tr><td>6.0</td><td class="ok">SELECT → <b>96</b></td><td></td></tr>
+</table>
+<p>Under REPEATABLE READ a transaction sees one snapshot for its whole life. B's UPDATE finds that the row it wants to change was changed by a transaction that committed after B's snapshot; overwriting it would lose A's update, so PostgreSQL aborts B with SQLSTATE 40001. The application must retry the whole transaction (B's retry reads 98). <b>Isolation</b>, prevented from REPEATABLE READ upwards (first-updater-wins).</p>
+
+<h3>G2.3 Deadlock (two bookings hold the same two seats, opposite order)</h3>
+<table class="tl">
+<tr><th>t</th><th>Session A (B-990913)</th><th>Session B (B-990914)</th></tr>
+<tr><td>1.0</td><td>BEGIN; SELECT … seat PAR A-1 FOR UPDATE → AVAILABLE</td><td></td></tr>
+<tr><td>1.5</td><td></td><td>BEGIN; SELECT … seat PAR A-2 FOR UPDATE → AVAILABLE</td></tr>
+<tr><td>2.0</td><td class="wait">SELECT … PAR A-2 FOR UPDATE … waits for B</td><td></td></tr>
+<tr><td>2.5</td><td></td><td class="wait">SELECT … PAR A-1 FOR UPDATE … waits for A (cycle)</td></tr>
+<tr><td>3.1</td><td class="bad">ERROR: deadlock detected — Process 54545 waits for ShareLock on transaction 12711; blocked by process 54544. Process 54544 waits for ShareLock on transaction 12710 … ; ROLLBACK</td><td class="ok">gets PAR A-1; inserts HELD rows for A-1, A-2; COMMIT</td></tr>
+<tr><th colspan="3">Fix: lock seats in seat_id order (B-990915 / B-990916, seats PAR A-3, A-4)</th></tr>
+<tr><td>6.0</td><td>BEGIN; lock PAR A-3</td><td></td></tr>
+<tr><td>6.5</td><td></td><td class="wait">CALL hold_seats(B-990916, ARRAY[A-4, A-3]) — sorts, locks A-3 first … waits</td></tr>
+<tr><td>7.0</td><td>lock PAR A-4; insert HELD rows</td><td></td></tr>
+<tr><td>8.0</td><td>COMMIT</td><td class="ok">ERROR: hold_seats, booking B-990916: seat PAR A-3 (seat 1915) of performance P-990901 is HELD, not AVAILABLE</td></tr>
+</table>
+<p>A deadlock is a cycle in the wait-for graph; after <code>deadlock_timeout</code> (1 s) PostgreSQL's detector found it and aborted one transaction (SQLSTATE 40P01), which rolls back completely (<b>atomicity</b>) while the other one finishes. No isolation level prevents deadlocks: the cure is a consistent lock order. With every session locking in <code>seat_id</code> order (as <code>hold_seats</code>, trigger 2 and <code>move_booking</code> do), the second session simply waits and then gets a clear BR1 message.</p>
+
+<h3>G2.4 Write skew on the last use of a promo code (BR5, max 2, 1 used)</h3>
+<table class="tl">
+<tr><th>t</th><th>Session A</th><th>Session B</th></tr>
+<tr><td>1.0 / 1.5</td><td>BEGIN; count rows of LASTRC → used 1, <b>1 left</b></td><td>BEGIN; count rows → used 1, <b>1 left</b></td></tr>
+<tr><td>2.0 / 2.5</td><td>INSERT redemption for B-990925</td><td>INSERT redemption for B-990926 (other row: no wait)</td></tr>
+<tr><td>3.0 / 3.5</td><td>COMMIT</td><td>COMMIT</td></tr>
+<tr><td>4.5</td><td class="bad">count → <b>used 3 &gt; 2</b>: BR5 broken (READ COMMITTED)</td><td></td></tr>
+<tr><td>6–9.5</td><td class="bad">REPEATABLE READ, same steps (LASTRR): both COMMIT → <b>used 3</b></td><td class="bad">both read 1 left in their snapshots</td></tr>
+<tr><th colspan="3">SERIALIZABLE (LASTSER)</th></tr>
+<tr><td>11 – 12.5</td><td>BEGIN SERIALIZABLE; count → 1 left; INSERT</td><td>BEGIN SERIALIZABLE; count → 1 left; INSERT</td></tr>
+<tr><td>13.0</td><td class="ok">COMMIT (succeeds)</td><td></td></tr>
+<tr><td>13.5</td><td></td><td class="bad">COMMIT → ERROR: could not serialize access due to read/write dependencies among transactions (Canceled on identification as a pivot, during commit attempt)</td></tr>
+<tr><td>14 / 15</td><td class="ok">count → used 2 = max</td><td>retry: count → 0 left, gives up (ROLLBACK)</td></tr>
+<tr><th colspan="3">Real schema: trigger 7 (LASTFIX, READ COMMITTED)</th></tr>
+<tr><td>16 / 16.5</td><td>INSERT redemption (trigger 7 locks the promo_code row)</td><td class="wait">INSERT … trigger 7 waits for the promo_code row lock</td></tr>
+<tr><td>18.0</td><td class="ok">COMMIT → used 2</td><td class="ok">ERROR: promo code LASTFIX has been used 2 times; its limit is 2</td></tr>
+</table>
+<p>Each transaction reads a set of rows (the redemptions of the code), decides from it, and writes a <i>different</i> new row, so there is no write-write conflict. REPEATABLE READ (snapshot isolation) only detects two writers of the same row, therefore it lets both commit — this is why it is not enough. SERIALIZABLE (SSI) records what each transaction read with SIREAD predicate locks, detects the rw-dependency cycle A→B→A and aborts one transaction, so the result equals some serial order. The schema itself does not depend on the isolation level: trigger 7 materializes the conflict by locking the parent promo-code row before counting. A counter column on <code>promo_code</code> would have turned this into a lost update (G2.1) instead. <b>ACID:</b> isolation anomaly that breaks consistency (BR5); prevented only by SERIALIZABLE or by explicit locking.</p>
+
+<!-- ======================================================================= -->
+<div class="page"></div>
+<h1>12. Security and privilege matrix</h1>
+<p><code>sql/05_security.sql</code>: seven NOLOGIN group roles and two login users (<code>demo_box_office</code> ∈ box_office_clerk, <code>demo_door</code> ∈ door_staff, linked to staff S-033/S-034 through <code>staff.db_user</code>). Everything is revoked from PUBLIC (schema, tables, routines); each role gets only what its tasks need. Seat statuses and check-ins can only be written through the procedures, which are <code>SECURITY DEFINER</code> owned by <code>ticket_admin</code> with <code>SET search_path = ticket, pg_temp</code>: a definer routine runs with its owner's rights, so without a fixed search path a caller could create a function or table with the same name in a schema of their own (or in <code>pg_temp</code>, searched first by default) and make the routine call it with the owner's privileges. Fixing the path (with <code>pg_temp</code> last) closes that hole. BR12: only <code>ticket_admin</code> and <code>finance_officer</code> have SELECT on <code>commission_rate</code> and <code>contract_fee</code>; the auditor has column privileges on the other columns; everyone else uses <code>v_organizer_directory</code>. Matrix (S I U D; lower case = some columns only):</p>
+<table class="small" style="font-size:7.6pt">
+<tr><th>table / view</th><th>admin</th><th>clerk</th><th>door</th><th>planner</th><th>finance</th><th>marketing</th><th>auditor</th><th>table / view</th><th>admin</th><th>clerk</th><th>door</th><th>planner</th><th>finance</th><th>marketing</th><th>auditor</th></tr>
+<tr><td>audit_log</td><td>SI--</td><td>----</td><td>----</td><td>----</td><td>S---</td><td>----</td><td>----</td><td>promo_code</td><td>SIUD</td><td>S---</td><td>----</td><td>----</td><td>S---</td><td>SIUD</td><td>S---</td></tr>
+<tr><td>booking</td><td>SIUD</td><td>Siu-</td><td>s---</td><td>----</td><td>S---</td><td>----</td><td>S---</td><td>promo_redemption</td><td>SIUD</td><td>Si--</td><td>----</td><td>----</td><td>S---</td><td>S---</td><td>S---</td></tr>
+<tr><td>booking_line</td><td>SIUD</td><td>S---</td><td>s---</td><td>----</td><td>S---</td><td>----</td><td>S---</td><td>refund</td><td>SIUD</td><td>----</td><td>----</td><td>----</td><td>Si--</td><td>----</td><td>S---</td></tr>
+<tr><td>check_in</td><td>SIUD</td><td>----</td><td>S---</td><td>----</td><td>----</td><td>----</td><td>S---</td><td>seat, section, hall, venue</td><td>SIUD</td><td>S---</td><td>S---</td><td>S---</td><td>S---</td><td>S---</td><td>S---</td></tr>
+<tr><td>customer</td><td>SIUD</td><td>Siu-</td><td>s---</td><td>----</td><td>S---</td><td>----</td><td>S---</td><td>seat_status_history</td><td>SI--</td><td>----</td><td>----</td><td>Si--</td><td>----</td><td>----</td><td>S---</td></tr>
+<tr><td>event, concert, theatre_play, film_screening</td><td>SIUD</td><td>S---</td><td>S/-</td><td>SIUD</td><td>S---</td><td>S---</td><td>S---</td><td>staff</td><td>SIUD</td><td>s---</td><td>s---</td><td>s---</td><td>----</td><td>----</td><td>S---</td></tr>
+<tr><td>organizer</td><td>SIUD</td><td>----</td><td>----</td><td>----</td><td>S---</td><td>----</td><td>s---</td><td>ticket_category</td><td>SIUD</td><td>S---</td><td>----</td><td>S---</td><td>S---</td><td>S---</td><td>S---</td></tr>
+<tr><td>payment</td><td>SIUD</td><td>Si--</td><td>----</td><td>----</td><td>S---</td><td>----</td><td>S---</td><td>usher_assignment</td><td>SIUD</td><td>----</td><td>----</td><td>SIUD</td><td>----</td><td>----</td><td>S---</td></tr>
+<tr><td>performance</td><td>SIUD</td><td>S---</td><td>S---</td><td>SiuD</td><td>S---</td><td>S---</td><td>S---</td><td>v_audit_log</td><td>SIUD</td><td>----</td><td>----</td><td>----</td><td>S---</td><td>----</td><td>S---</td></tr>
+<tr><td>performance_seat</td><td>SIUD</td><td>S---</td><td>----</td><td>S---</td><td>----</td><td>----</td><td>S---</td><td>v_booking_balance</td><td>SIUD</td><td>S---</td><td>----</td><td>----</td><td>S---</td><td>----</td><td>S---</td></tr>
+<tr><td>price_list</td><td>SIUD</td><td>S---</td><td>----</td><td>SIUD</td><td>S---</td><td>S---</td><td>S---</td><td>v_organizer_directory</td><td>SIUD</td><td>S---</td><td>S---</td><td>S---</td><td>S---</td><td>S---</td><td>S---</td></tr>
+<tr><td>v_open_bookings</td><td>SIUD</td><td>S---</td><td>----</td><td>----</td><td>----</td><td>----</td><td>S---</td><td>v_seat_availability / v_monthly_sales</td><td>SIUD</td><td>S--- / ----</td><td>----</td><td>S--- / ----</td><td>---- / S---</td><td>S---</td><td>S---</td></tr>
+</table>
+<p class="note">door: S on <code>event</code>, none on the subtype tables. <code>v_box_office_staff</code> (updatable view WITH CHECK OPTION): admin SIUD, auditor S only. Routines: clerk executes <code>hold_seats</code>, <code>confirm_booking</code>, <code>move_booking</code>, <code>seat_map</code>; door staff <code>check_in_ticket</code>; helpers such as <code>take_seat</code> are not executable by anyone but the owner. The admin's U/D on the history and audit log is refused by the insert-only triggers even for the owner. <code>sql/21_security_tests.sql</code> checks 49 allowed and denied actions with <code>SET ROLE</code> (every denied one ends in <code>permission denied</code>).</p>
+
+<!-- ======================================================================= -->
+<h1 style="margin-top:6mm">13. Tests and reproducibility</h1>
+<ul>
+<li><code>./build.sh</code> builds everything on an empty database with <code>psql -v ON_ERROR_STOP=1</code> in about 4 s (limit: 2 min), then runs, in rolled-back transactions: 22 consistency checks of the data (<code>08_checks.sql</code>), the rejected updates of the CHECK OPTION view, the procedure and G1 demo, <b>86 tests of BR1–BR12</b> (<code>20_tests.sql</code>; every rule broken at least once with its own error message and used validly, e.g. a second check-in leaves the first check-in and the booking unchanged — lecturer issue #6) and the <b>49 security tests</b>. Any failure stops the build.</li>
+<li><code>tests/run_seat_history_fixture.sh</code> breaks one seat-history row in a separate fixture database and expects exactly check 6 to fail, naming P-9001 PAR A-1 (issues #3, #4).</li>
+<li><code>perf/generate_perf_data.sql</code> + <code>07_indexes.sql -v explain=1</code> reproduce §10; <code>concurrency/run_experiment.sh all</code> reproduces §11.</li>
+</ul>
+
+<h1 style="margin-top:6mm">14. Known limitations</h1>
+<ul>
+<li>Holds do not expire by themselves: there is no scheduler in the database; an expired hold is closed when someone sets it EXPIRED (trigger 2 checks the 10 minutes). In production a job (pg_cron or the application) would do this.</li>
+<li>Only one currency (TRY), one VAT rate and a fixed service fee; tax rules that change over time are not modelled.</li>
+<li>Performances of the same hall may overlap in time (only the start time is unique per hall); the exclusion-constraint bonus is not implemented.</li>
+<li>Door staff can read bookings of all venues (the check-in procedure rejects other venues); row-level security per venue is not implemented.</li>
+<li>Customers have no database login: online sales are assumed to come through an application role; the customer-facing actor is modelled, but not as a role.</li>
+<li>The concurrency experiments that show anomalies must switch triggers off (<code>session_replication_role</code>, superuser only), because the schema itself prevents them; they run in a separate database.</li>
+<li>The 2025 performance data has no check-ins, refunds or promo codes; it only exists to make the seat history large for the index experiments.</li>
+</ul>
+
+<h1 style="margin-top:6mm">15. Use of AI tools</h1>
+<p>I used Claude Code (Anthropic), an AI coding assistant, during the project. I used it to discuss the design, to draft SQL (schema parts, triggers, procedures, tests, index and concurrency scripts), the sample-data generator and the documentation, to find mistakes in my scripts, and to check my results against the project requirements. I decided the design, ran every script myself on PostgreSQL 17, checked the outputs that are quoted in this report, and changed the code where the results or the lecturer's feedback required it. I can explain and change every part of the database.</p>
+
+</body>
+</html>
