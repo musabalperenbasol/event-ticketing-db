@@ -1,0 +1,70 @@
+SET
+=== Part 1: seats locked in opposite order -> deadlock
+[A t= 1.0 s]
+BEGIN;
+BEGIN
+SELECT seat_label(seat_id) AS seat, status FROM performance_seat
+WHERE performance_id = 127 AND seat_id = 1913 FOR UPDATE;
+        seat         |  status   
+---------------------+-----------
+ PAR A-1 (seat 1913) | AVAILABLE
+(1 row)
+
+[A t= 2.0 s]
+SELECT seat_label(seat_id) AS seat, status FROM performance_seat
+WHERE performance_id = 127 AND seat_id = 1914 FOR UPDATE;
+psql:concurrency/g2_3_session_a.sql:48: ERROR:  deadlock detected
+DETAIL:  Process 54545 waits for ShareLock on transaction 12711; blocked by process 54544.
+Process 54544 waits for ShareLock on transaction 12710; blocked by process 54545.
+HINT:  See server log for query details.
+CONTEXT:  while locking tuple (255,32) in relation "performance_seat"
+[A t= 3.1 s]
+A was chosen as the deadlock victim: its transaction is aborted
+ROLLBACK;
+ROLLBACK
+[A t= 5.0 s]
+SELECT seat_label(ps.seat_id) AS seat, ps.status, b.booking_code
+FROM performance_seat ps LEFT JOIN booking b ON b.booking_id = ps.held_by_booking_id
+WHERE ps.performance_id = 127 AND ps.seat_id IN (1913, 1914) ORDER BY ps.seat_id;
+        seat         | status | booking_code 
+---------------------+--------+--------------
+ PAR A-1 (seat 1913) | HELD   | B-990914
+ PAR A-2 (seat 1914) | HELD   | B-990914
+(2 rows)
+
+=== Part 2: seats locked in seat_id order -> no deadlock
+[A t= 6.0 s]
+BEGIN;
+BEGIN
+SELECT seat_label(seat_id) AS seat, status FROM performance_seat
+WHERE performance_id = 127 AND seat_id = 1915 FOR UPDATE;
+        seat         |  status   
+---------------------+-----------
+ PAR A-3 (seat 1915) | AVAILABLE
+(1 row)
+
+[A t= 7.0 s]
+SELECT seat_label(seat_id) AS seat, status FROM performance_seat
+WHERE performance_id = 127 AND seat_id = 1916 FOR UPDATE;
+        seat         |  status   
+---------------------+-----------
+ PAR A-4 (seat 1916) | AVAILABLE
+(1 row)
+
+INSERT INTO seat_status_history (performance_id, seat_id, new_status, booking_id, reason)
+VALUES (127, 1915, 'HELD', 1395, 'G2.3 part 2, session A'),
+       (127, 1916, 'HELD', 1395, 'G2.3 part 2, session A');
+INSERT 0 2
+[A t= 8.0 s]
+COMMIT;
+COMMIT
+[A t=10.0 s]
+SELECT seat_label(ps.seat_id) AS seat, ps.status, b.booking_code
+FROM performance_seat ps LEFT JOIN booking b ON b.booking_id = ps.held_by_booking_id
+WHERE ps.performance_id = 127 AND ps.seat_id IN (1915, 1916) ORDER BY ps.seat_id;
+        seat         | status | booking_code 
+---------------------+--------+--------------
+ PAR A-3 (seat 1915) | HELD   | B-990915
+ PAR A-4 (seat 1916) | HELD   | B-990915
+(2 rows)
+

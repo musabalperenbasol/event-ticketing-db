@@ -1,0 +1,37 @@
+SET
+=== Part 1: seats locked in opposite order -> deadlock
+[B t= 1.5 s]
+BEGIN;
+BEGIN
+SELECT seat_label(seat_id) AS seat, status FROM performance_seat
+WHERE performance_id = 127 AND seat_id = 1914 FOR UPDATE;
+        seat         |  status   
+---------------------+-----------
+ PAR A-2 (seat 1914) | AVAILABLE
+(1 row)
+
+[B t= 2.5 s]
+SELECT seat_label(seat_id) AS seat, status FROM performance_seat
+WHERE performance_id = 127 AND seat_id = 1913 FOR UPDATE;
+        seat         |  status   
+---------------------+-----------
+ PAR A-1 (seat 1913) | AVAILABLE
+(1 row)
+
+[B t= 3.1 s]
+INSERT INTO seat_status_history (performance_id, seat_id, new_status, booking_id, reason)
+VALUES (127, 1913, 'HELD', 1394, 'G2.3 part 1, session B'),
+       (127, 1914, 'HELD', 1394, 'G2.3 part 1, session B');
+INSERT 0 2
+COMMIT;
+COMMIT
+=== Part 2: seats locked in seat_id order -> no deadlock
+[B t= 6.5 s]
+B asks for A-4 and A-3 (opposite order); hold_seats locks them in seat_id order
+CALL hold_seats(1396, ARRAY[1916, 1915]);
+psql:concurrency/g2_3_session_b.sql:50: ERROR:  hold_seats, booking B-990916: seat PAR A-3 (seat 1915) of performance P-990901 is HELD, not AVAILABLE
+CONTEXT:  PL/pgSQL function take_seat(text,integer,integer,seat_status,integer,text) line 13 at RAISE
+SQL statement "SELECT take_seat(v_ctx, p.performance_id, v_seat, 'HELD', b.booking_id, 'seat held')"
+PL/pgSQL function hold_seats(integer,integer[]) line 75 at PERFORM
+[B t= 8.0 s]
+B waited for A's COMMIT on PAR A-3 (its first lock), then found it HELD: a clear error, no deadlock
