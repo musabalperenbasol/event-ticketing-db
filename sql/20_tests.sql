@@ -266,12 +266,35 @@ SELECT t_valid('BR3', 'check in line 1 of B-990101 at G1',
   format($q$CALL check_in_ticket(%s, 1, 'G1', %s)$q$, :bk1, :door));
 SELECT t_state('BR3', 'the first check-in moved B-990101 to CHECKED_IN',
   format($q$(SELECT status FROM booking WHERE booking_id = %s) = 'CHECKED_IN'$q$, :bk1));
+-- Second check-in of the same ticket (lecturer issue #6): the state after the
+-- first check-in is saved here, every second attempt must be rejected, and
+-- afterwards the first check_in row and the booking must be exactly as saved.
+SELECT md5(ci::text) AS first_ci_md5, ci.gate AS first_ci_gate, ci.checked_in_at AS first_ci_at
+FROM check_in ci WHERE ci.booking_id = :bk1 AND ci.line_no = 1
+\gset
+SELECT md5(b::text) AS bk1_md5 FROM booking b WHERE b.booking_id = :bk1
+\gset
 SELECT t_breaks('BR3', 'check in line 1 of B-990101 again, at G2',
   format($q$CALL check_in_ticket(%s, 1, 'G2', %s)$q$, :bk1, :door),
   'was already checked in at gate G1');
+SELECT t_breaks('BR3', 'door_staff checks in line 1 of B-990101 again, at G1',
+  format($q$CALL check_in_ticket(%s, 1, 'G1', %s)$q$, :bk1, :door),
+  'was already checked in at gate G1', 'door_staff');
 SELECT t_breaks('BR3', 'a second check_in row for line 1 (primary key)',
   format($q$INSERT INTO check_in (booking_id, line_no, door_staff_id, gate) VALUES (%s, 1, %s, 'G3')$q$, :bk1, :door),
   'duplicate key value violates unique constraint "check_in_pkey"');
+SELECT t_state('BR3', 'after the rejected second check-ins line 1 of B-990101 has exactly one check_in row, unchanged (G1, same time and staff)',
+  format($q$(SELECT count(*) FROM check_in WHERE booking_id = %1$s AND line_no = 1) = 1
+         AND (SELECT md5(ci::text) = %2$L AND ci.gate = %3$L AND ci.checked_in_at = %4$L::timestamptz
+                AND ci.door_staff_id = %5$s
+              FROM check_in ci WHERE ci.booking_id = %1$s AND ci.line_no = 1)
+         AND (SELECT count(*) FROM check_in WHERE booking_id = %1$s) = 1$q$,
+         :bk1, :'first_ci_md5', :'first_ci_gate', :'first_ci_at', :door));
+SELECT t_state('BR3', 'after the rejected second check-ins B-990101 is still CHECKED_IN, its row unchanged, its seats still SOLD to it',
+  format($q$(SELECT status = 'CHECKED_IN' AND md5(b::text) = %2$L FROM booking b WHERE b.booking_id = %1$s)
+         AND (SELECT count(*) FROM performance_seat WHERE performance_id = %3$s
+                AND seat_id IN (%4$s, %5$s) AND status = 'SOLD' AND held_by_booking_id = %1$s) = 2$q$,
+         :bk1, :'bk1_md5', :p1, :a1, :a2));
 SELECT t_breaks('BR3', 'B-990101 CHECKED_IN -> CONFIRMED',
   format($q$UPDATE booking SET status = 'CONFIRMED' WHERE booking_id = %s$q$, :bk1),
   'cannot move from CHECKED_IN to CONFIRMED');
