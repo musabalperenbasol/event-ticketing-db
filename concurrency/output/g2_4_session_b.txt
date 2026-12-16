@@ -1,0 +1,83 @@
+SET
+=== Part 1: READ COMMITTED -> both redeem the last use
+SET session_replication_role = replica;
+SET
+[B t= 1.5 s]
+BEGIN;
+BEGIN
+SELECT pc.code, pc.max_redemptions, count(r.booking_id) AS used, pc.max_redemptions - count(r.booking_id) AS uses_left FROM promo_code pc LEFT JOIN promo_redemption r ON r.promo_code_id = pc.promo_code_id WHERE pc.code =  'LASTRC' GROUP BY pc.promo_code_id;
+  code  | max_redemptions | used | uses_left 
+--------+-----------------+------+-----------
+ LASTRC |               2 |    1 |         1
+(1 row)
+
+[B t= 2.5 s]
+INSERT INTO promo_redemption (booking_id, promo_code_id, discount_pct)
+SELECT 1406, promo_code_id, discount_pct FROM promo_code WHERE code = 'LASTRC';
+INSERT 0 1
+[B t= 3.5 s]
+COMMIT;
+COMMIT
+=== Part 2: REPEATABLE READ -> still both redeem the last use
+[B t= 6.5 s]
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+SELECT pc.code, pc.max_redemptions, count(r.booking_id) AS used, pc.max_redemptions - count(r.booking_id) AS uses_left FROM promo_code pc LEFT JOIN promo_redemption r ON r.promo_code_id = pc.promo_code_id WHERE pc.code =  'LASTRR' GROUP BY pc.promo_code_id;
+  code  | max_redemptions | used | uses_left 
+--------+-----------------+------+-----------
+ LASTRR |               2 |    1 |         1
+(1 row)
+
+[B t= 7.5 s]
+INSERT INTO promo_redemption (booking_id, promo_code_id, discount_pct)
+SELECT 1408, promo_code_id, discount_pct FROM promo_code WHERE code = 'LASTRR';
+INSERT 0 1
+[B t= 8.5 s]
+COMMIT;
+COMMIT
+=== Part 3: SERIALIZABLE -> one of the two transactions is aborted
+[B t=11.5 s]
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+BEGIN
+SELECT pc.code, pc.max_redemptions, count(r.booking_id) AS used, pc.max_redemptions - count(r.booking_id) AS uses_left FROM promo_code pc LEFT JOIN promo_redemption r ON r.promo_code_id = pc.promo_code_id WHERE pc.code =  'LASTSER' GROUP BY pc.promo_code_id;
+  code   | max_redemptions | used | uses_left 
+---------+-----------------+------+-----------
+ LASTSER |               2 |    1 |         1
+(1 row)
+
+[B t=12.5 s]
+INSERT INTO promo_redemption (booking_id, promo_code_id, discount_pct)
+SELECT 1410, promo_code_id, discount_pct FROM promo_code WHERE code = 'LASTSER';
+INSERT 0 1
+[B t=13.5 s]
+COMMIT;
+psql:concurrency/g2_4_session_b.sql:51: ERROR:  could not serialize access due to read/write dependencies among transactions
+DETAIL:  Reason code: Canceled on identification as a pivot, during commit attempt.
+HINT:  The transaction might succeed if retried.
+serialization failure: the application retries the whole transaction
+[B t=14.0 s]
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+BEGIN
+SELECT pc.code, pc.max_redemptions, count(r.booking_id) AS used, pc.max_redemptions - count(r.booking_id) AS uses_left FROM promo_code pc LEFT JOIN promo_redemption r ON r.promo_code_id = pc.promo_code_id WHERE pc.code =  'LASTSER' GROUP BY pc.promo_code_id;
+  code   | max_redemptions | used | uses_left 
+---------+-----------------+------+-----------
+ LASTSER |               2 |    2 |         0
+(1 row)
+
+retry: no use left, so B does not redeem the code
+ROLLBACK;
+ROLLBACK
+=== Part 4: the real schema, trigger 7 locks the promo code row
+[B t=16.5 s]
+SET session_replication_role = origin;
+SET
+BEGIN;
+BEGIN
+INSERT INTO promo_redemption (booking_id, promo_code_id)
+SELECT 1398, promo_code_id FROM promo_code WHERE code = 'LASTFIX';
+psql:concurrency/g2_4_session_b.sql:64: ERROR:  promo code LASTFIX has been used 2 times; its limit is 2
+CONTEXT:  PL/pgSQL function trg_promo_redemption_check() line 26 at RAISE
+[B t=18.0 s]
+B waited for A's COMMIT (promo_code row locked by trigger 7), then counted 2 uses and was rejected
+ROLLBACK;
+ROLLBACK

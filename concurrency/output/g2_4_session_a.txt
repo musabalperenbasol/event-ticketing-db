@@ -1,0 +1,97 @@
+SET
+=== Part 1: READ COMMITTED -> both redeem the last use
+SET session_replication_role = replica;
+SET
+[A t= 1.0 s]
+BEGIN;
+BEGIN
+SELECT pc.code, pc.max_redemptions, count(r.booking_id) AS used, pc.max_redemptions - count(r.booking_id) AS uses_left FROM promo_code pc LEFT JOIN promo_redemption r ON r.promo_code_id = pc.promo_code_id WHERE pc.code =  'LASTRC' GROUP BY pc.promo_code_id;
+  code  | max_redemptions | used | uses_left 
+--------+-----------------+------+-----------
+ LASTRC |               2 |    1 |         1
+(1 row)
+
+[A t= 2.0 s]
+INSERT INTO promo_redemption (booking_id, promo_code_id, discount_pct)
+SELECT 1405, promo_code_id, discount_pct FROM promo_code WHERE code = 'LASTRC';
+INSERT 0 1
+[A t= 3.0 s]
+COMMIT;
+COMMIT
+[A t= 4.5 s]
+SELECT pc.code, pc.max_redemptions, count(r.booking_id) AS used, pc.max_redemptions - count(r.booking_id) AS uses_left FROM promo_code pc LEFT JOIN promo_redemption r ON r.promo_code_id = pc.promo_code_id WHERE pc.code =  'LASTRC' GROUP BY pc.promo_code_id;
+  code  | max_redemptions | used | uses_left 
+--------+-----------------+------+-----------
+ LASTRC |               2 |    3 |        -1
+(1 row)
+
+used 3 > max_redemptions 2: BR5 is broken
+=== Part 2: REPEATABLE READ -> still both redeem the last use
+[A t= 6.0 s]
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+SELECT pc.code, pc.max_redemptions, count(r.booking_id) AS used, pc.max_redemptions - count(r.booking_id) AS uses_left FROM promo_code pc LEFT JOIN promo_redemption r ON r.promo_code_id = pc.promo_code_id WHERE pc.code =  'LASTRR' GROUP BY pc.promo_code_id;
+  code  | max_redemptions | used | uses_left 
+--------+-----------------+------+-----------
+ LASTRR |               2 |    1 |         1
+(1 row)
+
+[A t= 7.0 s]
+INSERT INTO promo_redemption (booking_id, promo_code_id, discount_pct)
+SELECT 1407, promo_code_id, discount_pct FROM promo_code WHERE code = 'LASTRR';
+INSERT 0 1
+[A t= 8.0 s]
+COMMIT;
+COMMIT
+[A t= 9.5 s]
+SELECT pc.code, pc.max_redemptions, count(r.booking_id) AS used, pc.max_redemptions - count(r.booking_id) AS uses_left FROM promo_code pc LEFT JOIN promo_redemption r ON r.promo_code_id = pc.promo_code_id WHERE pc.code =  'LASTRR' GROUP BY pc.promo_code_id;
+  code  | max_redemptions | used | uses_left 
+--------+-----------------+------+-----------
+ LASTRR |               2 |    3 |        -1
+(1 row)
+
+used 3 > max_redemptions 2: REPEATABLE READ does not prevent write skew
+=== Part 3: SERIALIZABLE -> one of the two transactions is aborted
+[A t=11.0 s]
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+BEGIN
+SELECT pc.code, pc.max_redemptions, count(r.booking_id) AS used, pc.max_redemptions - count(r.booking_id) AS uses_left FROM promo_code pc LEFT JOIN promo_redemption r ON r.promo_code_id = pc.promo_code_id WHERE pc.code =  'LASTSER' GROUP BY pc.promo_code_id;
+  code   | max_redemptions | used | uses_left 
+---------+-----------------+------+-----------
+ LASTSER |               2 |    1 |         1
+(1 row)
+
+[A t=12.0 s]
+INSERT INTO promo_redemption (booking_id, promo_code_id, discount_pct)
+SELECT 1409, promo_code_id, discount_pct FROM promo_code WHERE code = 'LASTSER';
+INSERT 0 1
+[A t=13.0 s]
+COMMIT;
+COMMIT
+[A t=15.0 s]
+SELECT pc.code, pc.max_redemptions, count(r.booking_id) AS used, pc.max_redemptions - count(r.booking_id) AS uses_left FROM promo_code pc LEFT JOIN promo_redemption r ON r.promo_code_id = pc.promo_code_id WHERE pc.code =  'LASTSER' GROUP BY pc.promo_code_id;
+  code   | max_redemptions | used | uses_left 
+---------+-----------------+------+-----------
+ LASTSER |               2 |    2 |         0
+(1 row)
+
+used 2 = max_redemptions 2: BR5 holds
+=== Part 4: the real schema, trigger 7 locks the promo code row
+[A t=16.0 s]
+SET session_replication_role = origin;
+SET
+BEGIN;
+BEGIN
+INSERT INTO promo_redemption (booking_id, promo_code_id)
+SELECT 1397, promo_code_id FROM promo_code WHERE code = 'LASTFIX';
+INSERT 0 1
+[A t=18.0 s]
+COMMIT;
+COMMIT
+[A t=20.0 s]
+SELECT pc.code, pc.max_redemptions, count(r.booking_id) AS used, pc.max_redemptions - count(r.booking_id) AS uses_left FROM promo_code pc LEFT JOIN promo_redemption r ON r.promo_code_id = pc.promo_code_id WHERE pc.code =  'LASTFIX' GROUP BY pc.promo_code_id;
+  code   | max_redemptions | used | uses_left 
+---------+-----------------+------+-----------
+ LASTFIX |               2 |    2 |         0
+(1 row)
+
