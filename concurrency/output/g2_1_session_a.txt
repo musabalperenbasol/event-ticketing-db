@@ -1,0 +1,106 @@
+SET
+=== Part 1: READ COMMITTED, read and write back -> lost update
+SET session_replication_role = replica;
+SET
+UPDATE performance SET seats_remaining = 100 WHERE performance_id = 127;
+UPDATE 1
+[A t= 1.0 s]
+BEGIN;
+BEGIN
+SELECT seats_remaining AS old FROM performance WHERE performance_id = 127 
+A read seats_remaining = 100
+[A t= 2.0 s]
+UPDATE performance SET seats_remaining = 100 - 2 WHERE performance_id = 127;
+UPDATE 1
+COMMIT;
+COMMIT
+[A t= 4.0 s]
+SELECT seats_remaining AS after_both FROM performance WHERE performance_id = 127;
+ after_both 
+------------
+         98
+(1 row)
+
+two sessions took 2 seats each from 100: it must be 96
+=== Part 2: fix 1, SELECT ... FOR UPDATE
+[A t= 5.0 s]
+UPDATE performance SET seats_remaining = 100 WHERE performance_id = 127;
+UPDATE 1
+[A t= 6.0 s]
+BEGIN;
+BEGIN
+SELECT seats_remaining AS old FROM performance WHERE performance_id = 127 FOR UPDATE 
+A read seats_remaining = 100 (row now locked by A)
+[A t= 7.0 s]
+UPDATE performance SET seats_remaining = 100 - 2 WHERE performance_id = 127;
+UPDATE 1
+COMMIT;
+COMMIT
+[A t= 9.0 s]
+SELECT seats_remaining AS after_both FROM performance WHERE performance_id = 127;
+ after_both 
+------------
+         96
+(1 row)
+
+=== Part 3: fix 2, one atomic UPDATE ... WHERE (3 seats left, each session wants 2)
+[A t=10.0 s]
+UPDATE performance SET seats_remaining = 3 WHERE performance_id = 127;
+UPDATE 1
+[A t=11.0 s]
+BEGIN;
+BEGIN
+UPDATE performance SET seats_remaining = seats_remaining - 2
+WHERE performance_id = 127 AND seats_remaining >= 2
+RETURNING seats_remaining;
+ seats_remaining 
+-----------------
+               1
+(1 row)
+
+UPDATE 1
+[A t=12.0 s]
+COMMIT;
+COMMIT
+[A t=14.0 s]
+SELECT seats_remaining AS after_both FROM performance WHERE performance_id = 127;
+ after_both 
+------------
+          1
+(1 row)
+
+=== Part 4: the real schema, triggers on: holding a seat = a seat_status_history row
+[A t=15.0 s]
+UPDATE performance
+SET seats_remaining = (SELECT count(*) FROM performance_seat
+                       WHERE performance_id = 127 AND status = 'AVAILABLE')
+WHERE performance_id = 127;
+UPDATE 1
+SET session_replication_role = origin;
+SET
+SELECT seats_remaining AS before_part_4 FROM performance WHERE performance_id = 127;
+ before_part_4 
+---------------
+           138
+(1 row)
+
+[A t=16.0 s]
+BEGIN;
+BEGIN
+INSERT INTO seat_status_history (performance_id, seat_id, new_status, booking_id, reason)
+VALUES (127, 1917, 'HELD', 1391, 'G2.1 part 4, session A');
+INSERT 0 1
+[A t=18.0 s]
+COMMIT;
+COMMIT
+[A t=20.0 s]
+SELECT p.seats_remaining,
+       (SELECT count(*) FROM performance_seat ps
+        WHERE ps.performance_id = p.performance_id AND ps.status = 'AVAILABLE') AS available_seats
+FROM performance p WHERE p.performance_id = 127;
+ seats_remaining | available_seats 
+-----------------+-----------------
+             136 |             136
+(1 row)
+
+both holds counted: 2 less than before part 4, and equal to the AVAILABLE seats

@@ -1,0 +1,57 @@
+SET
+=== Part 1: READ COMMITTED, read and write back -> lost update
+SET session_replication_role = replica;
+SET
+[B t= 1.5 s]
+BEGIN;
+BEGIN
+SELECT seats_remaining AS old FROM performance WHERE performance_id = 127 
+B read seats_remaining = 100
+[B t= 3.0 s]
+UPDATE performance SET seats_remaining = 100 - 2 WHERE performance_id = 127;
+UPDATE 1
+COMMIT;
+COMMIT
+=== Part 2: fix 1, SELECT ... FOR UPDATE
+[B t= 6.5 s]
+BEGIN;
+BEGIN
+SELECT seats_remaining AS old FROM performance WHERE performance_id = 127 FOR UPDATE 
+[B t= 7.0 s]
+B read seats_remaining = 98 (had to wait for A's COMMIT)
+[B t= 8.0 s]
+UPDATE performance SET seats_remaining = 98 - 2 WHERE performance_id = 127;
+UPDATE 1
+COMMIT;
+COMMIT
+=== Part 3: fix 2, one atomic UPDATE ... WHERE (3 seats left, each session wants 2)
+[B t=11.5 s]
+BEGIN;
+BEGIN
+UPDATE performance SET seats_remaining = seats_remaining - 2
+WHERE performance_id = 127 AND seats_remaining >= 2
+RETURNING seats_remaining;
+ seats_remaining 
+-----------------
+(0 rows)
+
+UPDATE 0
+[B t=12.0 s]
+UPDATE 0: after A's COMMIT the condition was checked again on the new row (1 seat left), so B gets no seats instead of overselling
+COMMIT;
+COMMIT
+=== Part 4: the real schema, triggers on: holding a seat = a seat_status_history row
+[B t=15.5 s]
+SET session_replication_role = origin;
+SET
+[B t=17.0 s]
+BEGIN;
+BEGIN
+INSERT INTO seat_status_history (performance_id, seat_id, new_status, booking_id, reason)
+VALUES (127, 1918, 'HELD', 1392, 'G2.1 part 4, session B');
+INSERT 0 1
+[B t=18.0 s]
+B waited: trigger 1 updates the performance row (seats_remaining - 1), which A has locked until its COMMIT
+[B t=19.0 s]
+COMMIT;
+COMMIT
