@@ -1,0 +1,30 @@
+SET
+SET session_replication_role = replica;
+SET
+[B t= 1.5 s]
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+SELECT seats_remaining AS old FROM performance WHERE performance_id = 127 
+B read seats_remaining = 100 (snapshot taken now)
+[B t= 3.0 s]
+SELECT seats_remaining AS still_seen_by_b FROM performance WHERE performance_id = 127;
+ still_seen_by_b 
+-----------------
+             100
+(1 row)
+
+A committed 98 at t=2, but B's snapshot still shows 100
+UPDATE performance SET seats_remaining = 100 - 2 WHERE performance_id = 127;
+psql:concurrency/g2_2_session_b.sql:25: ERROR:  could not serialize access due to concurrent update
+ROLLBACK;
+ROLLBACK
+serialization failure: the application retries the whole transaction
+[B t= 4.0 s]
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+SELECT seats_remaining AS old FROM performance WHERE performance_id = 127 
+B (retry) read seats_remaining = 98
+UPDATE performance SET seats_remaining = 98 - 2 WHERE performance_id = 127;
+UPDATE 1
+COMMIT;
+COMMIT

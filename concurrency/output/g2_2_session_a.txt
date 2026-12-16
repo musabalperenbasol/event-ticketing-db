@@ -1,0 +1,23 @@
+SET
+SET session_replication_role = replica;
+SET
+UPDATE performance SET seats_remaining = 100 WHERE performance_id = 127;
+UPDATE 1
+[A t= 1.0 s]
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+SELECT seats_remaining AS old FROM performance WHERE performance_id = 127 
+A read seats_remaining = 100
+[A t= 2.0 s]
+UPDATE performance SET seats_remaining = 100 - 2 WHERE performance_id = 127;
+UPDATE 1
+COMMIT;
+COMMIT
+[A t= 6.0 s]
+SELECT seats_remaining AS after_both FROM performance WHERE performance_id = 127;
+ after_both 
+------------
+         96
+(1 row)
+
+100 - 2 - 2 = 96: B's first attempt failed and its retry read 98
